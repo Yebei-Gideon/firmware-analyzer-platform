@@ -14,6 +14,46 @@ from firmware_analyzer.domain.models import (
 
 DEFAULT_YARA_DIR = Path(__file__).resolve().parents[2] / "rules" / "yara"
 
+BUILTIN_YARA_RULES = """
+rule Embedded_PEM_Private_Key {
+    meta:
+        description = "Detected PEM-encoded private key block inside firmware"
+        severity = "CRITICAL"
+        category = "CRYPTO"
+    strings:
+        $rsa = "-----BEGIN RSA PRIVATE KEY-----"
+        $ec  = "-----BEGIN EC PRIVATE KEY-----"
+        $pk  = "-----BEGIN PRIVATE KEY-----"
+        $ssh = "-----BEGIN OPENSSH PRIVATE KEY-----"
+    condition:
+        any of them
+}
+
+rule Hardcoded_Telnet_Backdoor_String {
+    meta:
+        description = "Detected telnetd invocation string that may expose an unauthenticated shell"
+        severity = "HIGH"
+        category = "GENERAL"
+    strings:
+        $t1 = "/usr/sbin/telnetd" ascii
+        $t2 = "telnetd -l /bin/sh" ascii
+        $t3 = "telnetd -l /bin/ash" ascii
+    condition:
+        any of them
+}
+
+rule Embedded_X509_Certificate {
+    meta:
+        description = "Detected embedded X.509 PEM certificate bundle"
+        severity = "INFO"
+        category = "CRYPTO"
+    strings:
+        $cert = "-----BEGIN CERTIFICATE-----"
+    condition:
+        $cert
+}
+"""
+
 
 class YaraScannerAnalyzer:
     name = "yara_scanner"
@@ -106,7 +146,7 @@ class YaraScannerAnalyzer:
                     rule_files[ns] = str(yar_path)
 
         if not rule_files:
-            ctx.logger.info("No .yar/.yara rule files found; skipping YARA scan")
-            return None
+            ctx.logger.info("No external .yar/.yara files found; compiling built-in firmware YARA rules")
+            return yara_mod.compile(source=BUILTIN_YARA_RULES)
 
         return yara_mod.compile(filepaths=rule_files)

@@ -13,6 +13,33 @@ export interface RecentRunEntry {
   submitted_at: string
 }
 
+export interface SystemTelemetry {
+  version: string
+  queue_name: string
+  queued_jobs: number
+  running_jobs: number
+  failed_jobs: number
+  failed_job_ids: string[]
+  total_runs_on_disk: number
+  workspace_bytes: number
+  s3_bucket: string
+  s3_endpoint: string
+}
+
+export interface ConfigResponse {
+  path: string
+  yaml_content: string
+  parsed: Record<string, unknown>
+}
+
+export interface FilePreviewResponse {
+  relative_path: string
+  size_bytes: number
+  truncated: boolean
+  mode: 'text' | 'hex'
+  content: string
+}
+
 export function useFirmwareApi() {
   const config = useRuntimeConfig()
   const apiBase = config.public.apiBase
@@ -39,6 +66,10 @@ export function useFirmwareApi() {
     return res
   }
 
+  async function listServerAnalyses(limit = 25): Promise<RunRecord[]> {
+    return await $fetch<RunRecord[]>(`${apiBase}/v1/analyses`, { query: { limit } })
+  }
+
   async function fetchRunStatus(runId: string): Promise<RunRecord> {
     return await $fetch<RunRecord>(`${apiBase}/v1/analyses/${runId}`)
   }
@@ -47,8 +78,43 @@ export function useFirmwareApi() {
     return await $fetch<AnalysisResult>(`${apiBase}/v1/analyses/${runId}/result`)
   }
 
+  async function fetchRunLogs(runId: string, tail = 1000): Promise<{
+    run_id: string
+    line_count: number
+    lines: string[]
+  }> {
+    return await $fetch(`${apiBase}/v1/analyses/${runId}/logs`, { query: { tail } })
+  }
+
+  async function fetchSystemTelemetry(): Promise<SystemTelemetry> {
+    return await $fetch<SystemTelemetry>(`${apiBase}/v1/system`)
+  }
+
+  async function fetchDefaultsConfig(): Promise<ConfigResponse> {
+    return await $fetch<ConfigResponse>(`${apiBase}/v1/config`)
+  }
+
+  async function saveDefaultsConfig(yamlContent: string): Promise<ConfigResponse> {
+    return await $fetch<ConfigResponse>(`${apiBase}/v1/config`, {
+      method: 'PUT',
+      body: { yaml_content: yamlContent }
+    })
+  }
+
+  async function previewExtractedFile(runId: string, relPath: string): Promise<FilePreviewResponse> {
+    return await $fetch<FilePreviewResponse>(`${apiBase}/v1/analyses/${runId}/extracted-preview/${relPath}`)
+  }
+
   function artifactDownloadUrl(runId: string, artifactName: string): string {
     return `${apiBase}/v1/analyses/${runId}/artifacts/${artifactName}`
+  }
+
+  function extractedFileUrl(runId: string, relPath: string): string {
+    return `${apiBase}/v1/analyses/${runId}/extracted/${relPath}`
+  }
+
+  function extractedArchiveUrl(runId: string): string {
+    return `${apiBase}/v1/analyses/${runId}/extracted-archive`
   }
 
   return {
@@ -56,9 +122,17 @@ export function useFirmwareApi() {
     recentRuns,
     rememberRun,
     uploadFirmware,
+    listServerAnalyses,
     fetchRunStatus,
     fetchRunResult,
-    artifactDownloadUrl
+    fetchRunLogs,
+    fetchSystemTelemetry,
+    fetchDefaultsConfig,
+    saveDefaultsConfig,
+    previewExtractedFile,
+    artifactDownloadUrl,
+    extractedFileUrl,
+    extractedArchiveUrl
   }
 }
 

@@ -25,12 +25,27 @@ class BinwalkExtractor(BaseExtractor):
         cmd = [
             "binwalk",
             "--extract",
+            "--matryoshka",
             "--quiet",
-            "--run-as=analyzer",
-            "--depth=1",
+            "--depth=2",
             "--directory",
             str(dest_dir),
             str(file_path),
         ]
         res = run_command(cmd, timeout=ctx.config.extraction.timeout_seconds)
-        return res.returncode == 0
+
+        # Binwalk often exits non-zero when one sub-extractor fails even though other
+        # partitions/files were successfully carved into dest_dir.
+        carved_files = [
+            p for p in dest_dir.rglob("*") if p.is_file() and not p.is_symlink() and p.stat().st_size > 0
+        ]
+        if not carved_files:
+            ctx.logger.debug(
+                "Binwalk produced no carved files for '%s' (rc=%s, stderr=%s)",
+                file_path.name,
+                res.returncode,
+                (res.stderr or "")[:300],
+            )
+            return False
+
+        return True

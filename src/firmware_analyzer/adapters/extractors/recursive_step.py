@@ -1,6 +1,7 @@
 # src/firmware_analyzer/adapters/extractors/recursive_step.py
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -71,7 +72,6 @@ class RecursiveExtractionStep:
                 continue
             processed_hashes.add(file_sha)
 
-            # Skip high-entropy inner blobs at depth > 0 unless specialized magic matches
             mime_type = magic.from_file(str(target_file), mime=True)
             magic_desc = magic.from_file(str(target_file))
             entropy = compute_shannon_entropy(target_file)
@@ -117,7 +117,6 @@ class RecursiveExtractionStep:
                 if extracted_by not in extractors_used:
                     extractors_used.append(extracted_by)
 
-                # Enqueue newly unpacked files for nested extraction
                 for child in sorted(out_subdir.rglob("*")):
                     if child.is_file() and not child.is_symlink() and child.stat().st_size > 256:
                         queue.append((child, depth + 1))
@@ -127,10 +126,40 @@ class RecursiveExtractionStep:
         extracted_files = [
             p for p in ctx.extracted_dir.rglob("*") if p.is_file() and not p.is_symlink()
         ]
+
+        # Monolithic / bare-metal fallback: if no archive/filesystem was unpacked,
+        # stage a copy of the original firmware binary into extracted_dir so all
+        # downstream static analyzers (Strings, YARA, ELF, SBOM, OSV) still inspect it.
+        staged_monolithic = False
+        if not extracted_files and ctx.input_file.is_file():
+            orig_name = ctx.input_file.name
+            if ctx.run_record_path.is_file():
+                try:
+                    raw_meta = json.loads(ctx.run_record_path.read_text(encoding="utf-8"))
+                    if raw_meta.get("filename"):
+                        orig_name = Path(str(raw_meta["filename"])).name
+                except Exception:
+                    pass
+            elif result.input and result.input.filename:
+                orig_name = Path(result.input.filename).name
+
+            staged_dir = ctx.extracted_dir / "_unextracted"
+            staged_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ctx.input_file, staged_dir / orig_name)
+            staged_monolithic = True
+            extracted_files = [
+                p for p in ctx.extracted_dir.rglob("*") if p.is_file() and not p.is_symlink()
+            ]
+            ctx.logger.info(
+                "No embedded containers unpacked; staged monolithic image '%s' for static/SBOM inspection",
+                orig_name,
+            )
+
         result.extraction_summary = {
             "max_depth_configured": max_depth,
             "depth_reached": depth_reached,
             "extractors_used": extractors_used,
+            "staged_monolithic_image": staged_monolithic,
             "total_extracted_files": len(extracted_files),
             "total_extracted_bytes": directory_size_bytes(ctx.extracted_dir),
             "quota_halted": quota_halted,

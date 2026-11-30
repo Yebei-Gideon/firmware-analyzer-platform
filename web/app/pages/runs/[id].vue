@@ -11,11 +11,12 @@ import type { AnalysisResult, RunRecord, Severity } from '~/types/analysis'
 const route = useRoute()
 const runId = computed(() => String(route.params.id))
 
-const { fetchRunStatus, fetchRunResult, artifactDownloadUrl } = useFirmwareApi()
+const { fetchRunStatus, fetchRunResult, fetchRunLogs, artifactDownloadUrl } = useFirmwareApi()
 const { copy, copied } = useClipboard()
 
 const runRecord = ref<RunRecord | null>(null)
 const analysisResult = ref<AnalysisResult | null>(null)
+const liveLogs = ref<string[]>([])
 const loadError = ref<string | null>(null)
 
 const severityFilter = ref<'ALL' | Severity>('ALL')
@@ -27,10 +28,18 @@ const isTerminal = computed(
     || runRecord.value?.status === 'FAILED'
 )
 
+const recentEvents = computed(() => (runRecord.value?.events ?? []).slice(-5))
+
 async function pollState() {
   try {
-    const status = await fetchRunStatus(runId.value)
+    const [status, logsRes] = await Promise.all([
+      fetchRunStatus(runId.value),
+      fetchRunLogs(runId.value, 200).catch(() => ({ run_id: runId.value, line_count: 0, lines: [] }))
+    ])
     runRecord.value = status
+    if (logsRes.lines?.length) {
+      liveLogs.value = logsRes.lines
+    }
 
     if (status.status === 'SUCCEEDED' && !analysisResult.value) {
       analysisResult.value = await fetchRunResult(runId.value)
@@ -45,7 +54,7 @@ async function pollState() {
   }
 }
 
-const { pause } = useIntervalFn(pollState, 1500, { immediateCallback: true })
+const { pause } = useIntervalFn(pollState, 1200, { immediateCallback: true })
 
 const severityCounts = computed(() => {
   const counts: Record<Severity, number> = {
@@ -136,7 +145,10 @@ const tabItems = computed(() => [
 
         <div class="flex items-center gap-3">
           <h1 class="text-2xl font-bold text-highlighted">
-            {{ analysisResult?.input?.filename || 'Firmware Analysis Run' }}
+            {{
+              analysisResult?.input?.filename || (runRecord as Record
+            <string
+            , any>)?.filename || 'Firmware Analysis Run' }}
           </h1>
           <UBadge
             v-if="runRecord"
@@ -216,23 +228,26 @@ const tabItems = computed(() => [
               aria-hidden="true"
             />
             <span class="font-medium text-highlighted">
-              Analyzing firmware image…
+              {{ runRecord.status === 'QUEUED' ? 'Waiting for RQ worker…' : 'Analyzing firmware image…' }}
             </span>
           </div>
           <span class="font-mono text-sm font-semibold text-primary">
-            {{ runRecord.progress_pct }}%
+            {{ runRecord.progress_pct ?? 0 }}%
           </span>
         </div>
 
         <UProgress
-          :model-value="runRecord.progress_pct"
+          :model-value="runRecord.progress_pct ?? 0"
           color="primary"
           aria-label="Firmware analysis progress"
         />
 
-        <div class="space-y-1.5 pt-2">
+        <div
+          v-if="recentEvents.length > 0"
+          class="space-y-1.5 pt-2"
+        >
           <div
-            v-for="(ev, idx) in runRecord.events.slice(-5)"
+            v-for="(ev, idx) in recentEvents"
             :key="idx"
             class="flex items-center justify-between text-xs text-muted"
           >
@@ -242,6 +257,18 @@ const tabItems = computed(() => [
             </span>
             <span class="font-mono">{{ ev.progress_pct }}%</span>
           </div>
+        </div>
+
+        <div
+          v-if="liveLogs.length > 0"
+          class="space-y-1 pt-2"
+        >
+          <p class="text-xs font-semibold uppercase tracking-wider text-muted">
+            Live Worker Log
+          </p>
+          <pre class="max-h-48 overflow-auto rounded-lg bg-elevated p-2.5 font-mono text-xs text-highlighted">{{
+              liveLogs.slice(-25).join('\n')
+          }}</pre>
         </div>
       </div>
     </UCard>
@@ -564,7 +591,9 @@ const tabItems = computed(() => [
                 QEMU User-Mode Emulation Probe
               </h2>
             </template>
-            <pre class="overflow-x-auto rounded-lg bg-elevated p-3 font-mono text-xs text-highlighted">{{ JSON.stringify(analysisResult.emulation, null, 2) }}</pre>
+            <pre class="overflow-x-auto rounded-lg bg-elevated p-3 font-mono text-xs text-highlighted">{{
+                JSON.stringify(analysisResult.emulation, null, 2)
+            }}</pre>
           </UCard>
 
           <FirmwareExtractedFileTree

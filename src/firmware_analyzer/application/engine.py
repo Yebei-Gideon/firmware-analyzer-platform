@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 import traceback
 from datetime import datetime, timezone
@@ -30,9 +31,14 @@ class FirmwareAnalysisEngine:
         start_mono = time.monotonic()
         ctx.init_workspace()
 
-        # Attach per-run file log handler
+        # Configure logger level & attach per-run file log handler
+        log_level_name = os.getenv("FA_LOG_LEVEL", "INFO").upper()
+        log_level = getattr(logging, log_level_name, logging.INFO)
+        ctx.logger.setLevel(log_level)
+
         run_log_path = ctx.logs_dir / "run.log"
         file_handler = logging.FileHandler(run_log_path, encoding="utf-8")
+        file_handler.setLevel(log_level)
         file_handler.setFormatter(
             logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
         )
@@ -49,6 +55,13 @@ class FirmwareAnalysisEngine:
 
         try:
             result.input = self._inspect_input(ctx)
+            ctx.logger.info(
+                "Input triage complete: filename=%s size=%d mime=%s entropy=%.4f",
+                result.input.filename,
+                result.input.size_bytes,
+                result.input.mime_type,
+                result.input.shannon_entropy,
+            )
             ctx.record_progress(
                 step="triage",
                 status="completed",
@@ -62,10 +75,12 @@ class FirmwareAnalysisEngine:
 
             for step in enabled_steps:
                 pct = 15 + int((completed_weight / total_weight) * 75)
+                ctx.logger.info("Starting pipeline step '%s'", step.name)
                 ctx.record_progress(step=step.name, status="running", progress_pct=pct)
                 try:
                     step.run(ctx, result)
                     completed_weight += step.weight
+                    ctx.logger.info("Completed pipeline step '%s'", step.name)
                     ctx.record_progress(
                         step=step.name,
                         status="completed",
@@ -79,6 +94,9 @@ class FirmwareAnalysisEngine:
             result.status = RunStatus.SUCCEEDED
             result.completed_at = datetime.now(timezone.utc)
             result.duration_seconds = round(time.monotonic() - start_mono, 3)
+            ctx.logger.info("Analysis completed in %.3fs", result.duration_seconds)
+            file_handler.flush()
+
             self._finalize_and_upload(ctx, result, run_log_path)
             ctx.record_progress(
                 step="finalize",
@@ -94,6 +112,8 @@ class FirmwareAnalysisEngine:
             result.status = RunStatus.FAILED
             result.completed_at = datetime.now(timezone.utc)
             result.duration_seconds = round(time.monotonic() - start_mono, 3)
+            file_handler.flush()
+
             self._write_failure_artifacts(ctx, fatal_exc)
             self._finalize_and_upload(ctx, result, run_log_path)
             ctx.record_progress(
@@ -115,8 +135,18 @@ class FirmwareAnalysisEngine:
         entropy = compute_shannon_entropy(ctx.input_file)
         mime_type = magic.from_file(str(ctx.input_file), mime=True)
         desc = magic.from_file(str(ctx.input_file))
+
+        orig_filename = ctx.input_file.name
+        if ctx.run_record_path.is_file():
+            try:
+                raw_meta = json.loads(ctx.run_record_path.read_text(encoding="utf-8"))
+                if raw_meta.get("filename"):
+                    orig_filename = Path(str(raw_meta["filename"])).name
+            except Exception:
+                pass
+
         return InputMetadata(
-            filename=ctx.input_file.name,
+            filename=orig_filename,
             size_bytes=ctx.input_file.stat().st_size,
             sha256=sha256,
             md5=md5,

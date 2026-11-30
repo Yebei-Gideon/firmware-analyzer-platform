@@ -8,8 +8,8 @@ from firmware_analyzer.application.context import AnalysisContext
 from firmware_analyzer.common.subprocess_runner import run_command
 from firmware_analyzer.domain.models import AnalysisResult, Component
 
-# Binary version string signatures for stripped embedded Linux firmware
-BINARY_VERSION_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
+# Generic binary version string signatures across embedded Linux, bootloaders, and RTOS/MCU firmware
+BINARY_VERSION_PATTERNS: list[tuple[str, str, re.Pattern[bytes]]] = [
     ("openssl", "generic", re.compile(rb"OpenSSL\s+(\d+\.\d+\.\d+[a-z0-9-]*)", re.IGNORECASE)),
     ("busybox", "generic", re.compile(rb"BusyBox\s+v(\d+\.\d+\.\d+)", re.IGNORECASE)),
     ("dropbear", "generic", re.compile(rb"Dropbear\s+(?:sshd\s+)?v?(\d{4}\.\d+)", re.IGNORECASE)),
@@ -19,6 +19,24 @@ BINARY_VERSION_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
     ("lighttpd", "generic", re.compile(rb"lighttpd/(\d+\.\d+\.\d+)")),
     ("nginx", "generic", re.compile(rb"nginx/(\d+\.\d+\.\d+)")),
     ("linux", "Linux", re.compile(rb"Linux version (\d+\.\d+\.\d+)")),
+    ("u-boot", "generic", re.compile(rb"U-Boot\s+(\d{4}\.\d+(?:-[a-zA-Z0-9._-]+)?)", re.IGNORECASE)),
+    ("esp-idf", "generic", re.compile(rb"ESP-IDF\s+v?(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE)),
+    (
+        "esp8266-rtos-sdk",
+        "generic",
+        re.compile(rb"ESP8266[_\s-](?:NONOS|RTOS)[_\s-]SDK[_\s-]*v?(\d+\.\d+\.\d+)", re.IGNORECASE),
+    ),
+    ("lwip", "generic", re.compile(rb"lwIP[/\s-]v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("bearssl", "generic", re.compile(rb"BearSSL[/\s-]v?(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE)),
+    ("mbedtls", "generic", re.compile(rb"mbed\s*TLS\s+(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("freertos", "generic", re.compile(rb"FreeRTOS\s+v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("zephyr", "generic", re.compile(rb"Zephyr\s+(?:OS\s+)?v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("wolfssl", "generic", re.compile(rb"wolfSSL\s+v?(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("mosquitto", "generic", re.compile(rb"mosquitto\s+version\s+(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("wpa_supplicant", "generic", re.compile(rb"wpa_supplicant\s+v(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE)),
+    ("hostapd", "generic", re.compile(rb"hostapd\s+v(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE)),
+    ("iptables", "generic", re.compile(rb"iptables\s+v(\d+\.\d+\.\d+)", re.IGNORECASE)),
+    ("zlib", "generic", re.compile(rb"deflate\s+(\d+\.\d+\.\d+)\s+Copyright")),
 ]
 
 
@@ -86,7 +104,7 @@ class SbomDiscoveryAnalyzer:
                 for comp in self._parse_os_release(item, rel_path):
                     _add(comp)
 
-        # 6. Heuristic binary version strings for common embedded daemons & libraries
+        # 6. Heuristic binary version strings across ELF and bare-metal/RTOS firmware images
         for comp in self._scan_binary_versions(ctx, result):
             _add(comp)
 
@@ -217,16 +235,24 @@ class SbomDiscoveryAnalyzer:
         candidate_paths: list[Path] = []
 
         if result.extracted_files:
-            candidate_paths = [
+            elf_paths = [
                 ctx.extracted_dir / rec.relative_path
                 for rec in result.extracted_files
-                if rec.is_elf and not rec.is_symlink and rec.size_bytes <= 15 * 1024 * 1024
+                if rec.is_elf and not rec.is_symlink and rec.size_bytes <= 25 * 1024 * 1024
             ]
+            if elf_paths:
+                candidate_paths = elf_paths
+            else:
+                candidate_paths = [
+                    ctx.extracted_dir / rec.relative_path
+                    for rec in result.extracted_files
+                    if not rec.is_symlink and rec.size_bytes <= 25 * 1024 * 1024
+                ]
         else:
             candidate_paths = [
                 p
                 for p in ctx.extracted_dir.rglob("*")
-                if p.is_file() and not p.is_symlink() and p.stat().st_size <= 15 * 1024 * 1024
+                if p.is_file() and not p.is_symlink() and p.stat().st_size <= 25 * 1024 * 1024
             ]
 
         for bin_path in candidate_paths:
@@ -239,7 +265,10 @@ class SbomDiscoveryAnalyzer:
             for pkg_name, ecosystem, regex in BINARY_VERSION_PATTERNS:
                 match = regex.search(blob)
                 if match:
-                    version = match.group(1).decode("ascii", errors="ignore")
+                    raw_ver = next((g for g in match.groups() if g), b"")
+                    version = raw_ver.decode("ascii", errors="ignore").strip()
+                    if not version:
+                        continue
                     found.append(
                         Component(
                             name=pkg_name,

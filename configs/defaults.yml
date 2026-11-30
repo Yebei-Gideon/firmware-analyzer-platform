@@ -1,11 +1,17 @@
+# configs/defaults.yml
 extraction:
+  enabled: true
   max_depth: 4
   max_extracted_mb: 1024
   timeout_seconds: 120
+  high_entropy_threshold: 7.8
+  enable_binwalk_fallback: true
 
 analyzers:
   strings: true
   elf: true
   sbom: true
-  yara: false
-  qemu_emulation: false
+  yara: true
+  qemu_emulation: true
+  redact_secrets: true
+  qemu_timeout_seconds: 15

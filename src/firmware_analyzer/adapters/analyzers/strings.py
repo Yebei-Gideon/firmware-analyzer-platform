@@ -27,6 +27,52 @@ class StringRule:
     remediation: str | None = None
 
 
+BUILTIN_FALLBACK_RULES: list[StringRule] = [
+    StringRule(
+        id="STR-PRIVKEY",
+        title="Embedded Private Key Material",
+        category=FindingCategory.CRYPTO,
+        severity=Severity.CRITICAL,
+        regex=re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----"),
+        redact=False,
+        description="A PEM-encoded private key was embedded inside the firmware image.",
+        remediation="Remove static private keys from firmware builds and provision unique device keys at manufacturing.",
+    ),
+    StringRule(
+        id="STR-AWSKEY",
+        title="Hardcoded AWS Access Key ID",
+        category=FindingCategory.SECRET,
+        severity=Severity.HIGH,
+        regex=re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+        redact=True,
+        description="Potential AWS IAM Access Key ID found in firmware strings.",
+        remediation="Rotate the exposed IAM credential and use short-lived device certificates.",
+    ),
+    StringRule(
+        id="STR-CRED",
+        title="Potential Hardcoded Password or Secret",
+        category=FindingCategory.SECRET,
+        severity=Severity.HIGH,
+        regex=re.compile(
+            r"(?i)(?:password|passwd|pwd|api_key|apikey|secret_key|mqtt_pass|wifi_pass)\s*[:=]\s*['\"]?([^\s'\";]{4,64})"
+        ),
+        redact=True,
+        description="Hardcoded credential or secret assignment detected in firmware strings.",
+        remediation="Avoid storing default or static passwords in firmware images.",
+    ),
+    StringRule(
+        id="STR-INSECURE-URL",
+        title="Insecure Cleartext Network Endpoint (HTTP / FTP / Telnet)",
+        category=FindingCategory.GENERAL,
+        severity=Severity.LOW,
+        regex=re.compile(r"\b(?:http|ftp|telnet)://[a-zA-Z0-9.-]+(?::\d+)?(?:/[^\s'\"<>]*)?"),
+        redact=False,
+        description="Cleartext network endpoint referenced in firmware binary or configuration.",
+        remediation="Use TLS-encrypted endpoints (HTTPS, FTPS, SSH) for OTA updates and telemetry.",
+    ),
+]
+
+
 def redact_evidence(value: str, visible_chars: int = 4) -> str:
     """Mask the middle of sensitive strings while preserving prefix/suffix context."""
     cleaned = value.strip()
@@ -62,8 +108,7 @@ class StringsAnalyzer:
                 break
             if not item.is_file() or item.is_symlink():
                 continue
-            # Skip files larger than 20 MB during regex scanning
-            if item.stat().st_size > 20 * 1024 * 1024:
+            if item.stat().st_size > 25 * 1024 * 1024:
                 continue
 
             rel_path = str(item.relative_to(ctx.extracted_dir))
@@ -104,23 +149,31 @@ class StringsAnalyzer:
 
     def _load_rules(self) -> list[StringRule]:
         if not self.rules_path.exists():
-            return []
+            return BUILTIN_FALLBACK_RULES
         raw: dict[str, Any] = yaml.safe_load(self.rules_path.read_text(encoding="utf-8")) or {}
         loaded: list[StringRule] = []
         for entry in raw.get("rules", []):
+            cat_raw = str(entry.get("category", "GENERAL")).upper()
+            category = (
+                FindingCategory(cat_raw)
+                if cat_raw in FindingCategory.__members__
+                else FindingCategory.GENERAL
+            )
+            sev_raw = str(entry.get("severity", "INFO")).upper()
+            severity = Severity(sev_raw) if sev_raw in Severity.__members__ else Severity.INFO
             loaded.append(
                 StringRule(
                     id=entry["id"],
                     title=entry["title"],
-                    category=FindingCategory(entry.get("category", "GENERAL")),
-                    severity=Severity(entry.get("severity", "INFO")),
+                    category=category,
+                    severity=severity,
                     regex=re.compile(entry["pattern"]),
                     redact=bool(entry.get("redact", False)),
                     description=entry.get("description", ""),
                     remediation=entry.get("remediation"),
                 )
             )
-        return loaded
+        return loaded or BUILTIN_FALLBACK_RULES
 
     def _iter_strings(self, path: Path) -> list[tuple[int | None, str]]:
         """Extract printable lines from text files or printable ASCII sequences from binaries."""
@@ -129,12 +182,10 @@ class StringsAnalyzer:
         except OSError:
             return []
 
-        # Heuristic: treat as UTF-8 text if no NUL bytes in first 4KB
         if b"\x00" not in raw_bytes[:4096]:
             text = raw_bytes.decode("utf-8", errors="replace")
             return [(idx, line) for idx, line in enumerate(text.splitlines(), start=1) if len(line) >= 6]
 
-        # Binary file: extract printable ASCII strings
         return [
             (None, m.group(0).decode("ascii", errors="ignore"))
             for m in PRINTABLE_RE.finditer(raw_bytes)
