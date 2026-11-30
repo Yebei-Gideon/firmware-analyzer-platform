@@ -16,7 +16,6 @@ class BinwalkExtractor(BaseExtractor):
         return "binwalk"
 
     def can_handle(self, file_path: Path, mime_type: str, magic_desc: str) -> bool:
-        # Acts as catch-all fallback when enabled in config
         return True
 
     def _do_extract(self, file_path: Path, dest_dir: Path, ctx: AnalysisContext) -> bool:
@@ -34,7 +33,4 @@ class BinwalkExtractor(BaseExtractor):
             str(file_path),
         ]
         res = run_command(cmd, timeout=ctx.config.extraction.timeout_seconds)
-        if res.returncode != 0:
-            ctx.logger.debug("binwalk failed (rc=%d): %s", res.returncode, res.stderr.strip())
-            return False
-        return True
+        return res.returncode == 0

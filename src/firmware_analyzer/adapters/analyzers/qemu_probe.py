@@ -146,9 +146,8 @@ class QemuUserProbeAnalyzer:
                 header = parsed.header
                 arch = header.machine_type.name
                 bits = 64 if header.identity_class == lief.ELF.Header.CLASS.ELF64 else 32
-                endianness = (
-                    "little" if header.identity_data == lief.ELF.Header.DATA.LSB else "big"
-                )
+                is_lsb = header.identity_data == 1 or "LSB" in str(header.identity_data)
+                endianness = "little" if is_lsb else "big"
                 return rootfs_dir, match, arch, endianness, bits
 
         return None

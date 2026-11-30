@@ -94,11 +94,14 @@ services:
     container_name: fa-dev-redisinsight
     ports:
       - "5540:5540"
+    volumes:
+      - fa_dev_redisinsight_data:/data
     networks:
       - fa_dev_backend
     depends_on:
       redis:
         condition: service_healthy
+    restart: unless-stopped
 
   rustfs:
     image: rustfs/rustfs:1.0.7
@@ -153,6 +156,7 @@ services:
 volumes:
   fa_dev_work:
   fa_dev_redis_data:
+  fa_dev_redisinsight_data:
   fa_dev_rustfs_data:
 
 networks:

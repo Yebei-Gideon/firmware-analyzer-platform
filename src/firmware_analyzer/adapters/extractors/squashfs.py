@@ -30,8 +30,4 @@ class SquashFsExtractor(BaseExtractor):
             str(file_path),
         ]
         res = run_command(cmd, timeout=ctx.config.extraction.timeout_seconds)
-        # unsquashfs returns 0 on clean extraction, 2 on non-fatal warnings (e.g., special device nodes)
-        if res.returncode in {0, 2}:
-            return True
-        ctx.logger.debug("unsquashfs failed (rc=%d): %s", res.returncode, res.stderr.strip())
-        return False
+        return res.returncode in {0, 2}

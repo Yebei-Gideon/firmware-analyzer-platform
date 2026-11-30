@@ -1,4 +1,4 @@
-src/firmware_analyzer/rules/yara/firmware_indicators.yar
+// src/firmware_analyzer/rules/yara/firmware_indicators.yar
 rule Embedded_Private_Key_Header {
     meta:
         description = "Detects PEM-encoded cryptographic private keys"

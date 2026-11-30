@@ -29,7 +29,6 @@ class ElfAnalyzer:
         if not ctx.extracted_dir.exists():
             return
 
-        # Suppress noisy C++ LIEF parser warnings on malformed vendor ELFs
         lief.logging.set_level(lief.logging.LEVEL.ERROR)
 
         elf_infos: list[ElfBinaryInfo] = []
@@ -72,9 +71,8 @@ class ElfAnalyzer:
         header = binary.header
         arch = header.machine_type.name
         bits = 64 if header.identity_class == lief.ELF.Header.CLASS.ELF64 else 32
-        endianness = (
-            "little" if header.identity_data == lief.ELF.Header.DATA.LSB else "big"
-        )
+        is_lsb = header.identity_data == 1 or "LSB" in str(header.identity_data)
+        endianness = "little" if is_lsb else "big"
         elf_type = header.file_type.name
         entry_point = hex(header.entrypoint)
         interpreter = binary.interpreter if binary.has_interpreter else None
@@ -94,14 +92,12 @@ class ElfAnalyzer:
         )
 
     def _check_mitigations(self, binary: lief.ELF.Binary) -> ElfMitigations:
-        # 1. NX (Non-Executable Stack via GNU_STACK segment without EXECUTE flag)
         nx = False
         for seg in binary.segments:
             if seg.type == lief.ELF.Segment.TYPE.GNU_STACK:
                 nx = not seg.has(lief.ELF.Segment.FLAGS.X)
                 break
 
-        # 2. PIE (Position Independent Executable: ET_DYN with DF_1_PIE or interpreter)
         is_dyn = binary.header.file_type == lief.ELF.Header.FILE_TYPE.DYN
         has_df1_pie = False
         if binary.has(lief.ELF.DynamicEntry.TAG.FLAGS_1):
@@ -110,7 +106,6 @@ class ElfAnalyzer:
                 has_df1_pie = flags_1.has(lief.ELF.DynamicEntryFlags.FLAG.PIE)
         pie = is_dyn and (has_df1_pie or binary.has_interpreter)
 
-        # 3. RELRO (GNU_RELRO segment + BIND_NOW dynamic flag for Full RELRO)
         has_relro_seg = any(
             seg.type == lief.ELF.Segment.TYPE.GNU_RELRO for seg in binary.segments
         )
@@ -131,12 +126,9 @@ class ElfAnalyzer:
         else:
             relro = "none"
 
-        # 4. Stack Canary & FORTIFY_SOURCE via imported symbols
         imported_names = {sym.name for sym in binary.imported_symbols if sym.name}
         canary = "__stack_chk_fail" in imported_names or "__stack_chk_guard" in imported_names
         fortify = any(name.endswith("_chk") and name.startswith("__") for name in imported_names)
-
-        # 5. Stripped (no .symtab static symbol table)
         stripped = len(binary.symtab_symbols) == 0
 
         return ElfMitigations(
@@ -149,7 +141,6 @@ class ElfAnalyzer:
         )
 
     def _emit_hardening_findings(self, info: ElfBinaryInfo, result: AnalysisResult) -> None:
-        # Only audit executable binaries (skip shared libraries .so for PIE/interpreter checks)
         is_executable = info.elf_type == "EXEC" or info.interpreter is not None
         if not is_executable:
             return

@@ -22,7 +22,4 @@ class Jffs2Extractor(BaseExtractor):
     def _do_extract(self, file_path: Path, dest_dir: Path, ctx: AnalysisContext) -> bool:
         cmd = ["jefferson", "-f", "-d", str(dest_dir), str(file_path)]
         res = run_command(cmd, timeout=ctx.config.extraction.timeout_seconds)
-        if res.returncode == 0:
-            return True
-        ctx.logger.debug("jefferson failed (rc=%d): %s", res.returncode, res.stderr.strip())
-        return False
+        return res.returncode == 0

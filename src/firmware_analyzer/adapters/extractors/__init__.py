@@ -1,0 +1,1 @@
+# src/firmware_analyzer/adapters/extractors/__init__.py

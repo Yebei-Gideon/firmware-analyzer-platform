@@ -36,17 +36,22 @@ class ArchiveExtractor(BaseExtractor):
         desc_lower = magic_desc.lower()
         return any(
             token in desc_lower
-            for token in ("tar archive", "zip archive", "gzip compressed", "xz compressed", "cpio archive", "7-zip")
+            for token in (
+                "tar archive",
+                "zip archive",
+                "gzip compressed",
+                "xz compressed",
+                "cpio archive",
+                "7-zip",
+            )
         )
 
     def _do_extract(self, file_path: Path, dest_dir: Path, ctx: AnalysisContext) -> bool:
-        # 1. Native Python tarfile with PEP 706 data_filter (blocks path traversal & device nodes)
         if tarfile.is_tarfile(file_path):
             with tarfile.open(file_path, "r:*") as tf:
                 tf.extractall(path=dest_dir, filter="data")
             return True
 
-        # 2. Native Python zipfile with explicit safe_join validation
         if zipfile.is_zipfile(file_path):
             with zipfile.ZipFile(file_path, "r") as zf:
                 for member in zf.infolist():
@@ -59,7 +64,6 @@ class ArchiveExtractor(BaseExtractor):
                             dst.write(src.read())
             return True
 
-        # 3. 7z fallback for cpio, single-stream gz/xz, 7z, and compound archives
         cmd = ["7z", "x", "-y", "-bd", f"-o{dest_dir}", str(file_path)]
         res = run_command(cmd, timeout=ctx.config.extraction.timeout_seconds)
         return res.returncode == 0

@@ -11,7 +11,7 @@ from firmware_analyzer.domain.config import AnalysisConfig
 
 def process_run(run_id: str) -> dict[str, Any]:
     settings = get_settings()
-    cfg = AnalysisConfig.from_yaml(Path("/app/configs/default.yml"))
+    cfg = AnalysisConfig.from_yaml(Path("/app/configs/defaults.yml"))
     ctx = AnalysisContext(
         run_id=run_id,
         run_dir=Path(settings.fa_runs_dir) / run_id,

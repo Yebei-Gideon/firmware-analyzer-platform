@@ -32,9 +32,4 @@ class UbiExtractor(BaseExtractor):
             str(file_path),
         ]
         res = run_command(cmd, timeout=ctx.config.extraction.timeout_seconds)
-        if res.returncode == 0:
-            return True
-        ctx.logger.debug(
-            "ubireader_extract_files failed (rc=%d): %s", res.returncode, res.stderr.strip()
-        )
-        return False
+        return res.returncode == 0

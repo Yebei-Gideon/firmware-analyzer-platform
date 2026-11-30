@@ -21,7 +21,7 @@ def test_sanitize_tree_removes_escaping_symlink(tmp_path: Path) -> None:
     root = tmp_path / "extracted"
     root.mkdir()
     evil_link = root / "escape"
-    evil_link.symlink_to("/etc/passwd")
+    evil_link.symlink_to("../../etc/passwd")
 
     valid_link = root / "good"
     valid_link.symlink_to("/bin/busybox")
