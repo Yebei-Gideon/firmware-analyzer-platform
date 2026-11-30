@@ -44,8 +44,8 @@ QEMU_ARCH_MAP: dict[tuple[str, str], str] = {
 
 # Candidate Linux user-mode probe binaries ordered by safety and reliability
 PROBE_TARGETS: list[tuple[str, list[str]]] = [
-    ("busybox", ["--help"]),
-    ("sh", ["--help"]),
+    ("busybox", ["echo", "ok"]),
+    ("sh", ["-c", "echo ok"]),
     ("dropbear", ["-h"]),
     ("openssl", ["version"]),
 ]

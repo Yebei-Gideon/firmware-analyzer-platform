@@ -41,6 +41,14 @@ const filteredComponents = computed(() => {
 const totalCves = computed(() =>
   (result.value?.components ?? []).reduce((sum, c) => sum + c.vulnerabilities.length, 0)
 )
+
+function cveUrl(cveId: string): string {
+  const id = cveId.trim()
+  if (id.toUpperCase().startsWith('CVE-')) {
+    return `https://nvd.nist.gov/vuln/detail/${encodeURIComponent(id)}`
+  }
+  return `https://osv.dev/vulnerability/${encodeURIComponent(id)}`
+}
 </script>
 
 <template>
@@ -120,14 +128,23 @@ const totalCves = computed(() =>
                 v-if="row.original.vulnerabilities.length > 0"
                 class="flex flex-wrap gap-1"
               >
-                <UBadge
+                <a
                   v-for="v in row.original.vulnerabilities"
                   :key="v.cve_id"
-                  :color="severityBadgeColor(v.severity)"
-                  size="xs"
+                  :href="cveUrl(v.cve_id)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="v.summary || v.cve_id"
+                  class="inline-flex transition-opacity hover:opacity-80"
                 >
-                  {{ v.cve_id }}
-                </UBadge>
+                  <UBadge
+                    :color="severityBadgeColor(v.severity)"
+                    size="xs"
+                    class="cursor-pointer underline-offset-2 hover:underline"
+                  >
+                    {{ v.cve_id }}
+                  </UBadge>
+                </a>
               </div>
               <span
                 v-else

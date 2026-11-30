@@ -40,6 +40,13 @@ BINARY_VERSION_PATTERNS: list[tuple[str, str, re.Pattern[bytes]]] = [
 ]
 
 
+def _normalize_ver(ecosystem: str, version: str) -> str:
+    ver = version.strip()
+    if ecosystem in {"opkg", "dpkg"}:
+        ver = re.sub(r"-\d+$", "", ver)
+    return ver
+
+
 def _build_purl(ecosystem: str, name: str, version: str) -> str:
     clean_name = name.strip().lower()
     clean_ver = version.strip()
@@ -66,11 +73,20 @@ class SbomDiscoveryAnalyzer:
             return
 
         discovered: dict[tuple[str, str, str], Component] = {}
+        authoritative_versions: set[tuple[str, str]] = set()
 
         def _add(comp: Component) -> None:
+            norm_ver = _normalize_ver(comp.ecosystem, comp.version)
+            pkg_key = (comp.name.lower(), norm_ver)
+
+            if comp.ecosystem == "generic" and pkg_key in authoritative_versions:
+                return
+
             key = (comp.ecosystem, comp.name.lower(), comp.version)
             if key not in discovered:
                 discovered[key] = comp
+                if comp.ecosystem in {"opkg", "dpkg", "apk", "rpm"}:
+                    authoritative_versions.add(pkg_key)
 
         for item in sorted(ctx.extracted_dir.rglob("*")):
             if not item.is_file() or item.is_symlink():
