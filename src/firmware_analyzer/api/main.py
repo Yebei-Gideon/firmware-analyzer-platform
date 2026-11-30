@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import mimetypes
 import shutil
 import tarfile
 import uuid
@@ -10,7 +11,7 @@ from typing import Any
 
 import yaml
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from redis import Redis
 from rq import Queue
@@ -271,18 +272,48 @@ def get_manifest(run_id: str) -> dict[str, Any]:
 @app.get("/v1/analyses/{run_id}/artifacts/{artifact_name:path}")
 def download_artifact(run_id: str, artifact_name: str):
     settings = get_settings()
-    artifacts_dir = Path(settings.fa_runs_dir) / run_id / "artifacts"
+    run_dir = safe_join(Path(settings.fa_runs_dir), run_id)
     try:
-        local_artifact = safe_join(artifacts_dir, artifact_name)
+        local_artifact = safe_join(run_dir / "artifacts", artifact_name)
+        local_run_file = safe_join(run_dir, artifact_name)
     except PathTraversalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if local_artifact.is_file():
-        return FileResponse(path=local_artifact, filename=local_artifact.name)
+    for candidate in (local_artifact, local_run_file):
+        if candidate.is_file() and not candidate.is_symlink():
+            media_type = (
+                "text/plain; charset=utf-8"
+                if candidate.suffix == ".log"
+                else (mimetypes.guess_type(candidate.name)[0] or "application/octet-stream")
+            )
+            return FileResponse(
+                path=candidate,
+                media_type=media_type,
+                filename=candidate.name,
+            )
 
     s3_key = f"runs/{run_id}/{artifact_name}"
-    url = S3ArtifactStore(settings).presign_get(s3_key)
-    return RedirectResponse(url=url, status_code=302)
+    store = S3ArtifactStore(settings)
+    try:
+        obj = store.client.get_object(Bucket=settings.s3_bucket, Key=s3_key)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Artifact '{artifact_name}' not found") from exc
+
+    filename = Path(artifact_name).name
+    media_type = (
+        "text/plain; charset=utf-8"
+        if filename.endswith(".log")
+        else (obj.get("ContentType") or mimetypes.guess_type(filename)[0] or "application/octet-stream")
+    )
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    if obj.get("ContentLength") is not None:
+        headers["Content-Length"] = str(obj["ContentLength"])
+
+    return StreamingResponse(
+        content=obj["Body"].iter_chunks(chunk_size=65536),
+        media_type=media_type,
+        headers=headers,
+    )
 
 
 @app.get("/v1/analyses/{run_id}/extracted/{file_path:path}")
