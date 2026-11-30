@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from typing import Any
 
 from firmware_analyzer.application.context import AnalysisContext
 from firmware_analyzer.common.subprocess_runner import run_command
@@ -29,16 +30,24 @@ QEMU_ARCH_MAP: dict[tuple[str, str], str] = {
     ("PowerPC (32-bit)", "big"): "qemu-ppc-static",
     ("PowerPC (64-bit)", "big"): "qemu-ppc64-static",
     ("PowerPC (64-bit)", "little"): "qemu-ppc64le-static",
-    ("RISC-V", "little"): "qemu-riscv64-static",
+    ("RISC-V (32-bit)", "little"): "qemu-riscv32-static",
+    ("RISC-V (64-bit)", "little"): "qemu-riscv64-static",
 }
 
-# Candidate probe binaries ordered by safety and reliability
+# Candidate Linux user-mode probe binaries ordered by safety and reliability
 PROBE_TARGETS: list[tuple[str, list[str]]] = [
     ("busybox", ["--help"]),
     ("sh", ["--help"]),
     ("dropbear", ["-h"]),
     ("openssl", ["version"]),
 ]
+
+# Espressif chip -> (qemu-system binary, -machine target)
+ESP_QEMU_MACHINES: dict[str, tuple[str, str]] = {
+    "ESP32": ("qemu-system-xtensa", "esp32"),
+    "ESP32-S3": ("qemu-system-xtensa", "esp32s3"),
+    "ESP32-C3": ("qemu-system-riscv32", "esp32c3"),
+}
 
 
 class QemuUserProbeAnalyzer:
@@ -49,6 +58,13 @@ class QemuUserProbeAnalyzer:
         return ctx.config.analyzers.qemu_emulation
 
     def run(self, ctx: AnalysisContext, result: AnalysisResult) -> None:
+        # 1. Handle Espressif bare-metal firmware via full-system QEMU
+        esp_meta = result.emulation.get("esp_firmware")
+        if isinstance(esp_meta, dict) and esp_meta.get("detected"):
+            self._run_esp_system_probe(ctx, result, esp_meta)
+            return
+
+        # 2. Standard Linux rootfs user-mode QEMU probe
         if not ctx.extracted_dir.exists() or not result.elf_binaries:
             result.emulation = {
                 "attempted": False,
@@ -105,6 +121,7 @@ class QemuUserProbeAnalyzer:
         result.emulation = {
             "attempted": True,
             "succeeded": succeeded,
+            "mode": "linux-user",
             "emulator": Path(qemu_host_path).name,
             "rootfs": str(rootfs_dir.relative_to(ctx.extracted_dir)),
             "target_binary": elf_info.relative_path,
@@ -130,6 +147,137 @@ class QemuUserProbeAnalyzer:
                     evidence=output_excerpt[:300] or None,
                 )
             )
+
+    def _run_esp_system_probe(
+            self,
+            ctx: AnalysisContext,
+            result: AnalysisResult,
+            esp_meta: dict[str, Any],
+    ) -> None:
+        images = esp_meta.get("images") or []
+        if not images:
+            return
+
+        primary = images[-1]
+        chip = str(primary.get("chip", "ESP32"))
+        source_rel = str(primary.get("source_file", ""))
+        source_path = ctx.extracted_dir / source_rel
+
+        machine_spec = ESP_QEMU_MACHINES.get(chip)
+        if not machine_spec:
+            result.emulation = {
+                "attempted": False,
+                "mode": "esp-system",
+                "chip": chip,
+                "esp_firmware": esp_meta,
+                "reason": f"No QEMU full-system machine profile available for {chip}",
+            }
+            return
+
+        qemu_bin_name, machine_name = machine_spec
+        qemu_path = shutil.which(qemu_bin_name)
+        if not qemu_path:
+            result.emulation = {
+                "attempted": False,
+                "mode": "esp-system",
+                "chip": chip,
+                "machine": machine_name,
+                "esp_firmware": esp_meta,
+                "reason": (
+                    f"Full-system emulator '{qemu_bin_name}' (-machine {machine_name}) "
+                    "is not installed in the worker container."
+                ),
+            }
+            return
+
+        if not source_path.is_file():
+            result.emulation = {
+                "attempted": False,
+                "mode": "esp-system",
+                "chip": chip,
+                "esp_firmware": esp_meta,
+                "reason": f"Source firmware image '{source_rel}' not found on disk",
+            }
+            return
+
+        flash_size_bytes = int(primary.get("flash_size_bytes") or 4 * 1024 * 1024)
+        # QEMU ESP flash devices require power-of-two sizes (2MB, 4MB, 8MB, 16MB)
+        valid_flash_sizes = (2 * 1024 * 1024, 4 * 1024 * 1024, 8 * 1024 * 1024, 16 * 1024 * 1024)
+        target_flash_size = next(
+            (s for s in valid_flash_sizes if s >= flash_size_bytes),
+            16 * 1024 * 1024,
+        )
+
+        raw = source_path.read_bytes()
+        offset_str = str(primary.get("offset", "0x0"))
+        image_offset = int(offset_str, 16) if offset_str.startswith("0x") else 0
+
+        # If user uploaded an app-only .bin (offset 0x0 with IRAM/DROM app entry), place at 0x10000
+        # or at 0x0 if it is already a merged flash dump
+        flash_buf = bytearray(b"\xFF" * target_flash_size)
+        write_pos = 0x10000 if (image_offset == 0 and len(images) == 1) else 0x0
+        end_pos = min(target_flash_size, write_pos + len(raw))
+        flash_buf[write_pos:end_pos] = raw[: end_pos - write_pos]
+
+        work_dir = ctx.extracted_dir / "_esp_segments"
+        work_dir.mkdir(parents=True, exist_ok=True)
+        flash_img = work_dir / "_qemu_esp_flash.bin"
+
+        try:
+            flash_img.write_bytes(flash_buf)
+            timeout_sec = min(ctx.config.analyzers.qemu_timeout_seconds, 10)
+            cmd = [
+                qemu_path,
+                "-nographic",
+                "-machine",
+                machine_name,
+                "-drive",
+                f"file={flash_img},if=mtd,format=raw",
+                "-serial",
+                "mon:stdio",
+            ]
+            proc = run_command(cmd, timeout=timeout_sec)
+            uart_log = f"{proc.stdout}\n{proc.stderr}".strip()
+            # Full-system QEMU runs until timeout; UART boot output confirms execution
+            booted = bool(uart_log) and (
+                    "ESP-ROM:" in uart_log
+                    or "rst:0x" in uart_log
+                    or "boot:" in uart_log
+                    or "app_main" in uart_log
+            )
+
+            result.emulation = {
+                "attempted": True,
+                "succeeded": booted or bool(uart_log),
+                "mode": "esp-system",
+                "emulator": Path(qemu_path).name,
+                "machine": machine_name,
+                "chip": chip,
+                "target_binary": source_rel,
+                "flash_image_size": target_flash_size,
+                "uart_output_excerpt": uart_log[:4096],
+                "esp_firmware": esp_meta,
+            }
+
+            if uart_log:
+                uart_file = work_dir / f"qemu_{machine_name}_uart.log"
+                uart_file.write_text(uart_log, encoding="utf-8", errors="replace")
+                result.findings.append(
+                    Finding(
+                        id="QEMU-ESP-0001",
+                        title=f"QEMU Full-System {chip} Boot Probe Captured UART Output",
+                        category=FindingCategory.EMULATION,
+                        severity=Severity.INFO,
+                        description=(
+                            f"Booted '{source_rel}' in {Path(qemu_path).name} (-machine {machine_name}) "
+                            "and captured serial UART output."
+                        ),
+                        file_path=source_rel,
+                        evidence=uart_log[:300],
+                    )
+                )
+        finally:
+            flash_img.unlink(missing_ok=True)
 
     def _select_probe_target(
             self, ctx: AnalysisContext, elf_binaries: list[ElfBinaryInfo]
@@ -180,8 +328,10 @@ class QemuUserProbeAnalyzer:
             key = ("PowerPC (64-bit)", endian)
         elif "PowerPC" in arch:
             key = ("PowerPC (32-bit)", endian)
+        elif "RISC-V" in arch and elf.bits == 32:
+            key = ("RISC-V (32-bit)", endian)
         elif "RISC-V" in arch:
-            key = ("RISC-V", endian)
+            key = ("RISC-V (64-bit)", endian)
         else:
             return None
 

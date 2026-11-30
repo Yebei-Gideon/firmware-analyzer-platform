@@ -24,6 +24,8 @@ dependencies = [
     "python-magic>=0.4.27",
     "lief>=0.15.1",
     "httpx>=0.27.2",
+    "esptool>=4.8.1",
+    "littlefs-python>=0.12.0",
 ]
 
 [project.optional-dependencies]

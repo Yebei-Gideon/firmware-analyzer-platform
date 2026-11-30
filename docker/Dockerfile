@@ -59,6 +59,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     file \
     libmagic1 \
     liblzo2-2 \
+    libgcrypt20 \
+    libglib2.0-0 \
+    libpixman-1-0 \
+    libsdl2-2.0-0 \
+    libslirp0 \
     squashfs-tools \
     p7zip-full \
     unzip \
@@ -67,7 +72,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     binwalk \
     mtd-utils \
     qemu-user-static \
+    qemu-system-misc \
     && rm -rf /var/lib/apt/lists/*
+
+# Install standalone esp32_image_parser.py CLI
+RUN curl -fsSL "https://raw.githubusercontent.com/tenable/esp32_image_parser/master/esp32_image_parser.py" \
+      -o /usr/local/bin/esp32_image_parser.py && \
+    chmod +x /usr/local/bin/esp32_image_parser.py
+
+# Install Espressif QEMU (qemu-system-xtensa for ESP32 / ESP32-S3)
+ARG ESP_QEMU_VER=esp-develop-9.2.2-20261109
+RUN ARCH="$(uname -m)" && \
+    if [ "$ARCH" = "x86_64" ]; then QEMU_ARCH="x86_64-linux-gnu"; else QEMU_ARCH="aarch64-linux-gnu"; fi && \
+    curl -fsSL "https://github.com/espressif/qemu/releases/download/${ESP_QEMU_VER}/qemu-xtensa-softmmu-${ESP_QEMU_VER}-${QEMU_ARCH}.tar.xz" \
+      -o /tmp/esp-qemu.tar.xz && \
+    tar -xJf /tmp/esp-qemu.tar.xz -C /usr/local --strip-components=1 && \
+    rm -f /tmp/esp-qemu.tar.xz
 
 RUN groupadd --gid 10001 analyzer && \
     useradd --uid 10001 --gid analyzer --shell /bin/bash --create-home analyzer && \
