@@ -28,6 +28,13 @@ const isTerminal = computed(
     || runRecord.value?.status === 'FAILED'
 )
 
+const displayTitle = computed(
+  () =>
+    analysisResult.value?.input?.filename
+    || runRecord.value?.filename
+    || 'Firmware Analysis Run'
+)
+
 const recentEvents = computed(() => (runRecord.value?.events ?? []).slice(-5))
 
 async function pollState() {
@@ -145,10 +152,7 @@ const tabItems = computed(() => [
 
         <div class="flex items-center gap-3">
           <h1 class="text-2xl font-bold text-highlighted">
-            {{
-              analysisResult?.input?.filename || (runRecord as Record
-            <string
-            , any>)?.filename || 'Firmware Analysis Run' }}
+            {{ displayTitle }}
           </h1>
           <UBadge
             v-if="runRecord"

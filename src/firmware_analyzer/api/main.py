@@ -144,7 +144,15 @@ async def create_analysis(firmware: UploadFile = File(...)) -> dict[str, str]:
     dest.write_bytes(await firmware.read())
 
     (run_dir / "run.json").write_text(
-        json.dumps({"run_id": run_id, "filename": original_name, "status": "QUEUED"})
+        json.dumps(
+            {
+                "run_id": run_id,
+                "filename": original_name,
+                "status": "QUEUED",
+                "progress_pct": 0,
+                "events": [],
+            }
+        )
     )
 
     timeout = getattr(settings, "fa_job_timeout_seconds", 900)
@@ -174,7 +182,10 @@ def get_status(run_id: str) -> dict[str, Any]:
     meta_file = Path(settings.fa_runs_dir) / run_id / "run.json"
     if not meta_file.exists():
         raise HTTPException(status_code=404, detail="Run not found")
-    return json.loads(meta_file.read_text())
+    data = json.loads(meta_file.read_text())
+    data.setdefault("progress_pct", 0)
+    data.setdefault("events", [])
+    return data
 
 
 @app.get("/v1/analyses/{run_id}/logs")
@@ -216,6 +227,8 @@ async def stream_run_telemetry(run_id: str) -> StreamingResponse:
                 if raw_meta != last_status_blob:
                     last_status_blob = raw_meta
                     status_data = json.loads(raw_meta)
+                    status_data.setdefault("progress_pct", 0)
+                    status_data.setdefault("events", [])
                     yield f"event: status\ndata: {json.dumps(status_data)}\n\n"
                 else:
                     status_data = json.loads(raw_meta)

@@ -1,11 +1,11 @@
 <!-- web/app/pages/index.vue -->
 <script setup lang="ts">
-import { useDropZone } from '@vueuse/core'
-import { formatBytes, useFirmwareApi } from '~/composables/useFirmwareApi'
+import {useDropZone} from '@vueuse/core'
+import {formatBytes, useFirmwareApi} from '~/composables/useFirmwareApi'
 
 const router = useRouter()
 const toast = useToast()
-const { uploadFirmware, recentRuns } = useFirmwareApi()
+const {uploadFirmware, recentRuns} = useFirmwareApi()
 
 const dropZoneRef = ref<HTMLElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -20,7 +20,7 @@ function handleFiles(files: File[] | FileList | null) {
   selectedFile.value = file
 }
 
-const { isOverDropZone } = useDropZone(dropZoneRef, {
+const {isOverDropZone} = useDropZone(dropZoneRef, {
   onDrop: handleFiles,
   multiple: false
 })
@@ -149,7 +149,7 @@ async function submitFirmware() {
             >
               Clear
             </UButton>
-            <div v-else />
+            <div v-else/>
 
             <UButton
               type="submit"
@@ -167,59 +167,61 @@ async function submitFirmware() {
     </div>
 
     <!-- Recent Runs -->
-    <div
-      v-if="recentRuns.length > 0"
-      class="max-w-3xl mx-auto space-y-3"
-    >
-      <div class="flex items-center justify-between">
-        <h2 class="text-sm font-semibold uppercase tracking-wider text-muted">
-          Recent Analysis Runs
-        </h2>
-        <UButton
-          size="xs"
-          color="neutral"
-          variant="ghost"
-          @click="recentRuns = []"
-        >
-          Clear History
-        </UButton>
-      </div>
+    <ClientOnly>
+      <div
+        v-if="recentRuns.length > 0"
+        class="max-w-3xl mx-auto space-y-3"
+      >
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold uppercase tracking-wider text-muted">
+            Recent Analysis Runs
+          </h2>
+          <UButton
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            @click="recentRuns = []"
+          >
+            Clear History
+          </UButton>
+        </div>
 
-      <div class="divide-y divide-default rounded-xl border border-default bg-default">
-        <NuxtLink
-          v-for="run in recentRuns"
-          :key="run.run_id"
-          :to="`/runs/${run.run_id}`"
-          class="flex items-center justify-between px-4 py-3 transition-colors hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-primary"
-        >
-          <div class="flex items-center gap-3 min-w-0">
-            <UIcon
-              name="i-lucide-file-code-2"
-              class="size-5 shrink-0 text-primary"
-              aria-hidden="true"
-            />
-            <div class="truncate">
-              <p class="truncate text-sm font-medium text-highlighted">
-                {{ run.filename }}
-              </p>
-              <p class="font-mono text-xs text-muted">
-                {{ run.run_id }}
-              </p>
+        <div class="divide-y divide-default rounded-xl border border-default bg-default">
+          <NuxtLink
+            v-for="run in recentRuns"
+            :key="run.run_id"
+            :to="`/runs/${run.run_id}`"
+            class="flex items-center justify-between px-4 py-3 transition-colors hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            <div class="flex items-center gap-3 min-w-0">
+              <UIcon
+                name="i-lucide-file-code-2"
+                class="size-5 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              <div class="truncate">
+                <p class="truncate text-sm font-medium text-highlighted">
+                  {{ run.filename }}
+                </p>
+                <p class="font-mono text-xs text-muted">
+                  {{ run.run_id }}
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div class="flex items-center gap-3 shrink-0">
-            <span class="hidden sm:inline text-xs text-muted">
-              {{ new Date(run.submitted_at).toLocaleString() }}
-            </span>
-            <UIcon
-              name="i-lucide-chevron-right"
-              class="size-4 text-muted"
-              aria-hidden="true"
-            />
-          </div>
-        </NuxtLink>
+            <div class="flex items-center gap-3 shrink-0">
+              <span class="hidden sm:inline text-xs text-muted">
+                {{ new Date(run.submitted_at).toLocaleString() }}
+              </span>
+              <UIcon
+                name="i-lucide-chevron-right"
+                class="size-4 text-muted"
+                aria-hidden="true"
+              />
+            </div>
+          </NuxtLink>
+        </div>
       </div>
-    </div>
+    </ClientOnly>
   </UContainer>
 </template>

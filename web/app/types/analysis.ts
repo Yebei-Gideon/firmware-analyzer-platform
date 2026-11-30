@@ -21,6 +21,7 @@ export interface ProgressEvent {
 
 export interface RunRecord {
   run_id: string
+  filename?: string
   status: RunStatus
   progress_pct: number
   created_at?: string
@@ -114,6 +115,7 @@ export interface AnalysisResult {
     max_depth_configured?: number
     depth_reached?: number
     extractors_used?: string[]
+    staged_monolithic_image?: boolean
     total_extracted_files?: number
     total_extracted_bytes?: number
     quota_halted?: boolean

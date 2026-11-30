@@ -1,6 +1,10 @@
 <!-- web/app/components/firmware/ExtractedFileTree.vue -->
 <script setup lang="ts">
-import { formatBytes, useFirmwareApi } from '~/composables/useFirmwareApi'
+import {
+  formatBytes,
+  useFirmwareApi,
+  type FilePreviewResponse
+} from '~/composables/useFirmwareApi'
 import type { ExtractedFileRecord, Finding } from '~/types/analysis'
 
 interface TreeNode {
@@ -18,12 +22,31 @@ const props = defineProps<{
   findings: Finding[]
 }>()
 
-const { apiBase } = useFirmwareApi()
+const { previewExtractedFile, extractedFileUrl, extractedArchiveUrl } = useFirmwareApi()
 const search = ref('')
 const onlyElfs = ref(false)
 const onlyWithFindings = ref(false)
 const expandedPaths = ref<Set<string>>(new Set(['root']))
 const selectedFile = ref<ExtractedFileRecord | null>(null)
+
+const filePreview = ref<FilePreviewResponse | null>(null)
+const previewLoading = ref(false)
+const previewError = ref<string | null>(null)
+
+watch(selectedFile, async (file) => {
+  filePreview.value = null
+  previewError.value = null
+  if (!file || file.is_symlink) return
+
+  previewLoading.value = true
+  try {
+    filePreview.value = await previewExtractedFile(props.runId, file.relative_path)
+  } catch (err: unknown) {
+    previewError.value = err instanceof Error ? err.message : 'Unable to load file preview.'
+  } finally {
+    previewLoading.value = false
+  }
+})
 
 const findingsByPath = computed(() => {
   const map = new Map<string, Finding[]>()
@@ -166,10 +189,6 @@ function expandAll() {
 function collapseAll() {
   expandedPaths.value = new Set()
 }
-
-function extractedFileUrl(relPath: string): string {
-  return `${apiBase}/v1/analyses/${props.runId}/extracted/${relPath}`
-}
 </script>
 
 <template>
@@ -226,6 +245,16 @@ function extractedFileUrl(relPath: string): string {
         >
           Collapse
         </UButton>
+        <UButton
+          :to="extractedArchiveUrl(runId)"
+          target="_blank"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-archive"
+        >
+          .tar.gz
+        </UButton>
       </div>
     </div>
 
@@ -249,13 +278,13 @@ function extractedFileUrl(relPath: string): string {
     <!-- Tree + Inspector Split Layout -->
     <div
       v-else
-      class="grid gap-4 lg:grid-cols-3"
+      class="grid gap-4 lg:grid-cols-12"
     >
       <!-- Hierarchical Tree Panel -->
       <div
         role="tree"
         aria-label="Extracted firmware filesystem"
-        class="lg:col-span-2 max-h-[620px] overflow-auto rounded-xl border border-default bg-default divide-y divide-default/50"
+        class="lg:col-span-6 max-h-[680px] overflow-auto rounded-xl border border-default bg-default divide-y divide-default/50"
       >
         <div
           v-for="{ node, depth } in visibleRows"
@@ -350,19 +379,29 @@ function extractedFileUrl(relPath: string): string {
         </div>
       </div>
 
-      <!-- Selected File Details Drawer/Card -->
-      <UCard class="h-fit">
+      <!-- Selected File Details & Live Content Viewer -->
+      <UCard class="lg:col-span-6 h-fit">
         <template #header>
-          <h3 class="text-sm font-semibold text-highlighted">
-            File Inspector
-          </h3>
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold text-highlighted">
+              File Inspector &amp; Content Viewer
+            </h3>
+            <UBadge
+              v-if="filePreview"
+              :color="filePreview.mode === 'text' ? 'success' : 'neutral'"
+              variant="soft"
+              size="xs"
+            >
+              {{ filePreview.mode === 'text' ? 'UTF-8 Text' : 'Hex Dump' }}
+            </UBadge>
+          </div>
         </template>
 
         <div
           v-if="!selectedFile"
-          class="py-10 text-center text-xs text-muted"
+          class="py-16 text-center text-xs text-muted"
         >
-          Select any file in the tree to inspect its SHA-256 hash, MIME type, findings, or download it.
+          Select any file in the tree to view its contents, SHA-256 hash, MIME type, or findings.
         </div>
 
         <div
@@ -409,6 +448,48 @@ function extractedFileUrl(relPath: string): string {
             </p>
           </div>
 
+          <!-- Live File Content Preview -->
+          <div
+            v-if="!selectedFile.is_symlink"
+            class="space-y-1.5"
+          >
+            <div class="flex items-center justify-between">
+              <p class="font-semibold text-highlighted">
+                File Contents
+              </p>
+              <span
+                v-if="filePreview?.truncated"
+                class="text-[11px] text-warning"
+              >
+                Preview truncated (download for full file)
+              </span>
+            </div>
+
+            <div
+              v-if="previewLoading"
+              class="flex items-center gap-2 rounded-lg border border-default bg-elevated/40 p-4 text-muted"
+            >
+              <UIcon
+                name="i-lucide-loader-2"
+                class="size-4 animate-spin text-primary"
+                aria-hidden="true"
+              />
+              <span>Loading file contents…</span>
+            </div>
+
+            <UAlert
+              v-else-if="previewError"
+              color="error"
+              variant="subtle"
+              :description="previewError"
+            />
+
+            <pre
+              v-else-if="filePreview"
+              class="max-h-96 overflow-auto rounded-lg border border-default bg-elevated p-3 font-mono text-xs leading-relaxed text-highlighted whitespace-pre"
+            >{{ filePreview.content || '(Empty 0-byte file)' }}</pre>
+          </div>
+
           <div
             v-if="findingsByPath.get(selectedFile.relative_path)?.length"
             class="space-y-1.5"
@@ -432,7 +513,7 @@ function extractedFileUrl(relPath: string): string {
 
           <UButton
             v-if="!selectedFile.is_symlink"
-            :to="extractedFileUrl(selectedFile.relative_path)"
+            :to="extractedFileUrl(runId, selectedFile.relative_path)"
             target="_blank"
             block
             color="primary"
