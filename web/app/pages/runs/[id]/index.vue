@@ -70,7 +70,10 @@ const totalVulns = computed(() =>
 </script>
 
 <template>
-  <UDashboardPanel id="run-overview-panel">
+  <UDashboardPanel
+    id="run-overview-panel"
+    :ui="{ body: 'flex flex-col flex-1 min-h-0' }"
+  >
     <template #header>
       <UDashboardNavbar :title="displayTitle">
         <template #leading>
@@ -184,7 +187,7 @@ const totalVulns = computed(() =>
     </template>
 
     <template #body>
-      <div class="space-y-6">
+      <div class="flex min-h-full flex-1 flex-col gap-6">
         <UAlert
           v-if="loadError || runRecord?.status === 'FAILED'"
           color="error"
@@ -198,8 +201,10 @@ const totalVulns = computed(() =>
         <UCard
           v-if="runRecord && !isTerminal"
           aria-live="polite"
+          class="flex flex-1 flex-col"
+          :ui="{ body: 'flex flex-1 flex-col min-h-0' }"
         >
-          <div class="space-y-4">
+          <div class="flex min-h-0 flex-1 flex-col gap-4">
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <UIcon
@@ -239,8 +244,8 @@ const totalVulns = computed(() =>
 
             <pre
               v-if="liveLogs.length > 0"
-              class="max-h-56 overflow-auto rounded-lg bg-elevated p-3 font-mono text-xs text-highlighted"
-            >{{ liveLogs.slice(-25).join('\n') }}</pre>
+              class="min-h-56 flex-1 overflow-auto rounded-lg bg-elevated p-3 font-mono text-xs text-highlighted"
+            >{{ liveLogs.slice(-100).join('\n') }}</pre>
           </div>
         </UCard>
 
@@ -268,8 +273,12 @@ const totalVulns = computed(() =>
             </NuxtLink>
           </div>
 
-          <div class="grid gap-6 md:grid-cols-2">
-            <UCard v-if="analysisResult.input">
+          <div class="grid flex-1 gap-6 md:grid-cols-2">
+            <UCard
+              v-if="analysisResult.input"
+              class="flex flex-col"
+              :ui="{ body: 'flex-1' }"
+            >
               <template #header>
                 <h2 class="font-semibold text-highlighted">
                   Input Firmware Triage
@@ -326,7 +335,10 @@ const totalVulns = computed(() =>
               </dl>
             </UCard>
 
-            <UCard>
+            <UCard
+              class="flex flex-col"
+              :ui="{ body: 'flex-1' }"
+            >
               <template #header>
                 <h2 class="font-semibold text-highlighted">
                   Pipeline Execution Summary
