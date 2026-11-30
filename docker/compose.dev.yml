@@ -1,11 +1,7 @@
 # docker/compose.dev.yml
 name: firmware-analyzer-dev
 
-x-dev-app: &dev-app
-  build:
-    context: ..
-    dockerfile: docker/Dockerfile
-    target: dev
+x-dev-common: &dev-common
   image: firmware-analyzer:dev
   env_file:
     - .env.dev
@@ -27,7 +23,11 @@ x-dev-app: &dev-app
 
 services:
   api:
-    <<: *dev-app
+    <<: *dev-common
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: dev
     container_name: fa-dev-api
     environment:
       FA_MODE: api
@@ -47,6 +47,33 @@ services:
     networks:
       - fa_dev_frontend
       - fa_dev_backend
+
+  worker:
+    <<: *dev-common
+    container_name: fa-dev-worker
+    environment:
+      FA_MODE: worker
+      FA_ENV: development
+      FA_WORKDIR: /work
+      FA_RUNS_DIR: /work/runs
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://rustfs:9000
+      S3_FORCE_PATH_STYLE: "true"
+    depends_on:
+      api:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
+    networks:
+      - fa_dev_backend
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_CHROOT
+    security_opt:
+      - no-new-privileges:true
 
   web:
     build:
@@ -75,31 +102,6 @@ services:
     networks:
       - fa_dev_frontend
     restart: unless-stopped
-
-  worker:
-    <<: *dev-app
-    container_name: fa-dev-worker
-    environment:
-      FA_MODE: worker
-      FA_ENV: development
-      FA_WORKDIR: /work
-      FA_RUNS_DIR: /work/runs
-      REDIS_URL: redis://redis:6379/0
-      S3_ENDPOINT_URL: http://rustfs:9000
-      S3_FORCE_PATH_STYLE: "true"
-    depends_on:
-      redis:
-        condition: service_healthy
-      rustfs-init:
-        condition: service_completed_successfully
-    networks:
-      - fa_dev_backend
-    cap_drop:
-      - ALL
-    cap_add:
-      - SYS_CHROOT
-    security_opt:
-      - no-new-privileges:true
 
   redis:
     image: redis:8.12.0-alpine3.23

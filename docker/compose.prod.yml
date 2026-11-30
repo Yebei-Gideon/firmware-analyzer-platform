@@ -1,11 +1,7 @@
 # docker/compose.prod.yml
 name: firmware-analyzer-prod
 
-x-prod-app: &prod-app
-  build:
-    context: ..
-    dockerfile: docker/Dockerfile
-    target: runtime
+x-prod-common: &prod-common
   image: firmware-analyzer:prod
   env_file:
     - .env.prod
@@ -24,7 +20,11 @@ x-prod-app: &prod-app
 
 services:
   api:
-    <<: *prod-app
+    <<: *prod-common
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: runtime
     container_name: fa-prod-api
     environment:
       FA_MODE: api
@@ -57,6 +57,41 @@ services:
           cpus: "0.5"
           memory: 512M
 
+  worker:
+    <<: *prod-common
+    container_name: fa-prod-worker
+    environment:
+      FA_MODE: worker
+      FA_ENV: production
+      FA_WORKDIR: /work
+      FA_RUNS_DIR: /work/runs
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://rustfs:9000
+      S3_FORCE_PATH_STYLE: "true"
+    depends_on:
+      api:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
+    networks:
+      - fa_prod_backend
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_CHROOT
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 6G
+        reservations:
+          cpus: "1.0"
+          memory: 1G
+
   web:
     build:
       context: ..
@@ -81,39 +116,6 @@ services:
     security_opt:
       - no-new-privileges:true
     restart: always
-
-  worker:
-    <<: *prod-app
-    container_name: fa-prod-worker
-    environment:
-      FA_MODE: worker
-      FA_ENV: production
-      FA_WORKDIR: /work
-      FA_RUNS_DIR: /work/runs
-      REDIS_URL: redis://redis:6379/0
-      S3_ENDPOINT_URL: http://rustfs:9000
-      S3_FORCE_PATH_STYLE: "true"
-    depends_on:
-      redis:
-        condition: service_healthy
-      rustfs-init:
-        condition: service_completed_successfully
-    networks:
-      - fa_prod_backend
-    cap_drop:
-      - ALL
-    cap_add:
-      - SYS_CHROOT
-    security_opt:
-      - no-new-privileges:true
-    deploy:
-      resources:
-        limits:
-          cpus: "4.0"
-          memory: 6G
-        reservations:
-          cpus: "1.0"
-          memory: 1G
 
   redis:
     image: redis:8.12.0-alpine3.23

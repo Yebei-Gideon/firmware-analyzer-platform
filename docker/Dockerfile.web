@@ -1,17 +1,21 @@
 # docker/Dockerfile.web
+# syntax=docker/dockerfile:1.7
+
 FROM oven/bun:1-alpine AS base
 WORKDIR /app
 
 FROM base AS dev
 COPY web/package.json web/bun.lock* ./
-RUN bun install
+RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
+    bun install
 COPY web/ ./
 EXPOSE 3000
 CMD ["bun", "run", "dev", "--host", "0.0.0.0", "--port", "3000"]
 
 FROM base AS build
 COPY web/package.json web/bun.lock* ./
-RUN bun install --frozen-lockfile
+RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
+    bun install --frozen-lockfile
 COPY web/ ./
 RUN bun run build
 

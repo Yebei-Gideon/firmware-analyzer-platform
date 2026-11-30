@@ -153,7 +153,6 @@ class EspFirmwareAnalyzer:
         detected_images: list[dict[str, Any]] = []
         extracted_partitions: list[dict[str, Any]] = []
         tools_used: set[str] = set()
-        primary_bin_path: Path | None = None
 
         for bin_path in target_binaries:
             data = bin_path.read_bytes()
@@ -163,7 +162,6 @@ class EspFirmwareAnalyzer:
             if not headers:
                 continue
 
-            primary_bin_path = bin_path
             detected_images.extend(headers)
 
             app_desc = self._parse_esp_app_desc(data)
@@ -225,8 +223,6 @@ class EspFirmwareAnalyzer:
                     )
                 )
 
-        qemu_result = self._run_esp_system_qemu(ctx, primary, primary_bin_path, tools_used)
-        result.emulation.update(qemu_result)
         result.emulation["esp_firmware"] = {
             "detected": True,
             "tools_used": sorted(tools_used),
@@ -855,71 +851,6 @@ class EspFirmwareAnalyzer:
             tools_used.add("builtin-nvs-decoder")
             nvs_json.write_text(json.dumps(entries, indent=2), encoding="utf-8")
             self._register_extracted_file(ctx, result, nvs_json)
-
-    def _run_esp_system_qemu(
-        self,
-        ctx: AnalysisContext,
-        primary: dict[str, Any],
-        bin_path: Path | None,
-        tools_used: set[str],
-    ) -> dict[str, Any]:
-        chip = primary["chip"]
-        is_riscv = chip in RISCV_CHIPS
-        qemu_bin = shutil.which("qemu-system-riscv32" if is_riscv else "qemu-system-xtensa")
-        machine_map = {
-            "ESP32": "esp32",
-            "ESP32-S3": "esp32s3",
-            "ESP32-C3": "esp32c3",
-        }
-        machine = machine_map.get(chip)
-
-        if not ctx.config.analyzers.qemu_emulation:
-            return {"attempted": False, "reason": "QEMU emulation disabled in configuration"}
-
-        if not qemu_bin or not machine or not bin_path or not bin_path.exists():
-            return {
-                "attempted": False,
-                "mode": "esp-system",
-                "chip": chip,
-                "reason": (
-                    f"Full-system emulator ({'qemu-system-riscv32' if is_riscv else 'qemu-system-xtensa'} "
-                    f"-machine {machine or chip.lower()}) is not installed in the worker image."
-                ),
-            }
-
-        flash_bytes = primary.get("flash_size_bytes", 4 * 1024 * 1024)
-        padded_flash = ctx.extracted_dir / "_esp_segments" / "_qemu_flash.bin"
-        try:
-            raw = bin_path.read_bytes()
-            if len(raw) < flash_bytes:
-                padded_flash.write_bytes(raw + b"\xFF" * (flash_bytes - len(raw)))
-            else:
-                padded_flash.write_bytes(raw[:flash_bytes])
-
-            timeout_sec = min(ctx.config.analyzers.qemu_timeout_seconds, 10)
-            proc = run_command(
-                [
-                    qemu_bin,
-                    "-nographic",
-                    "-machine",
-                    machine,
-                    "-drive",
-                    f"file={padded_flash},if=mtd,format=raw",
-                ],
-                timeout=timeout_sec,
-            )
-            tools_used.add(Path(qemu_bin).name)
-            output = (proc.stdout + "\n" + proc.stderr).strip()
-            return {
-                "attempted": True,
-                "succeeded": bool(output),
-                "mode": "esp-system",
-                "emulator": Path(qemu_bin).name,
-                "machine": machine,
-                "uart_output": output[:8192],
-            }
-        finally:
-            padded_flash.unlink(missing_ok=True)
 
     def _register_extracted_file(
         self,

@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 from firmware_analyzer.application.context import AnalysisContext
+from firmware_analyzer.common.errors import SubprocessTimeoutError
 from firmware_analyzer.common.subprocess_runner import run_command
 from firmware_analyzer.domain.models import (
     AnalysisResult,
@@ -104,19 +106,25 @@ class QemuUserProbeAnalyzer:
         rel_target_in_rootfs = "/" + str(target_path.relative_to(rootfs_dir)).replace("\\", "/")
         cmd = [qemu_host_path, "-L", str(rootfs_dir), str(target_path), *probe_args]
 
-        proc = run_command(cmd, timeout=ctx.config.analyzers.qemu_timeout_seconds)
-        combined_output = f"{proc.stdout}\n{proc.stderr}".strip()
+        try:
+            proc = run_command(cmd, timeout=ctx.config.analyzers.qemu_timeout_seconds)
+            returncode = proc.returncode
+            combined_output = f"{proc.stdout}\n{proc.stderr}".strip()
+        except SubprocessTimeoutError:
+            returncode = -1
+            combined_output = "Execution timed out"
+
         output_excerpt = combined_output[:600]
 
         is_busybox_usage = (
-                target_path.name == "busybox"
-                and (
-                        "BusyBox v" in combined_output
-                        or "Currently defined functions:" in combined_output
-                        or "Usage: busybox" in combined_output
-                )
+            target_path.name == "busybox"
+            and (
+                "BusyBox v" in combined_output
+                or "Currently defined functions:" in combined_output
+                or "Usage: busybox" in combined_output
+            )
         )
-        succeeded = proc.returncode == 0 or is_busybox_usage
+        succeeded = returncode == 0 or is_busybox_usage
 
         result.emulation = {
             "attempted": True,
@@ -128,7 +136,7 @@ class QemuUserProbeAnalyzer:
             "rootfs_exec_path": rel_target_in_rootfs,
             "args": probe_args,
             "architecture": f"{elf_info.architecture} ({elf_info.endianness}, {elf_info.bits}-bit)",
-            "returncode": proc.returncode,
+            "returncode": returncode,
             "output_excerpt": output_excerpt,
         }
 
@@ -149,10 +157,10 @@ class QemuUserProbeAnalyzer:
             )
 
     def _run_esp_system_probe(
-            self,
-            ctx: AnalysisContext,
-            result: AnalysisResult,
-            esp_meta: dict[str, Any],
+        self,
+        ctx: AnalysisContext,
+        result: AnalysisResult,
+        esp_meta: dict[str, Any],
     ) -> None:
         images = esp_meta.get("images") or []
         if not images:
@@ -201,7 +209,6 @@ class QemuUserProbeAnalyzer:
             return
 
         flash_size_bytes = int(primary.get("flash_size_bytes") or 4 * 1024 * 1024)
-        # QEMU ESP flash devices require power-of-two sizes (2MB, 4MB, 8MB, 16MB)
         valid_flash_sizes = (2 * 1024 * 1024, 4 * 1024 * 1024, 8 * 1024 * 1024, 16 * 1024 * 1024)
         target_flash_size = next(
             (s for s in valid_flash_sizes if s >= flash_size_bytes),
@@ -212,9 +219,9 @@ class QemuUserProbeAnalyzer:
         offset_str = str(primary.get("offset", "0x0"))
         image_offset = int(offset_str, 16) if offset_str.startswith("0x") else 0
 
-        # If user uploaded an app-only .bin (offset 0x0 with IRAM/DROM app entry), place at 0x10000
-        # or at 0x0 if it is already a merged flash dump
         flash_buf = bytearray(b"\xFF" * target_flash_size)
+        # Standalone app binary starts at 0x0 in file; place at 0x10000 for ESP32-S3 bootloader,
+        # or at 0x0 if it is already a merged flash dump.
         write_pos = 0x10000 if (image_offset == 0 and len(images) == 1) else 0x0
         end_pos = min(target_flash_size, write_pos + len(raw))
         flash_buf[write_pos:end_pos] = raw[: end_pos - write_pos]
@@ -225,7 +232,7 @@ class QemuUserProbeAnalyzer:
 
         try:
             flash_img.write_bytes(flash_buf)
-            timeout_sec = min(ctx.config.analyzers.qemu_timeout_seconds, 10)
+            timeout_sec = min(ctx.config.analyzers.qemu_timeout_seconds, 8)
             cmd = [
                 qemu_path,
                 "-nographic",
@@ -236,32 +243,59 @@ class QemuUserProbeAnalyzer:
                 "-serial",
                 "mon:stdio",
             ]
-            proc = run_command(cmd, timeout=timeout_sec)
-            uart_log = f"{proc.stdout}\n{proc.stderr}".strip()
-            # Full-system QEMU runs until timeout; UART boot output confirms execution
-            booted = bool(uart_log) and (
-                    "ESP-ROM:" in uart_log
-                    or "rst:0x" in uart_log
-                    or "boot:" in uart_log
-                    or "app_main" in uart_log
+            # Full-system QEMU runs continuously until the timeout window expires;
+            # capture partial stdout/stderr directly from TimeoutExpired.
+            timed_out = False
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                    timeout=timeout_sec,
+                    check=False,
+                )
+                raw_out = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
+            except subprocess.TimeoutExpired as exc:
+                timed_out = True
+                out_s = (
+                    exc.stdout.decode("utf-8", errors="replace")
+                    if isinstance(exc.stdout, bytes)
+                    else (exc.stdout or "")
+                )
+                err_s = (
+                    exc.stderr.decode("utf-8", errors="replace")
+                    if isinstance(exc.stderr, bytes)
+                    else (exc.stderr or "")
+                )
+                raw_out = f"{out_s}\n{err_s}".strip()
+
+            booted = bool(raw_out) and (
+                "ESP-ROM:" in raw_out
+                or "rst:0x" in raw_out
+                or "boot:" in raw_out
+                or "app_main" in raw_out
             )
 
             result.emulation = {
                 "attempted": True,
-                "succeeded": booted or bool(uart_log),
+                "succeeded": booted or bool(raw_out),
                 "mode": "esp-system",
                 "emulator": Path(qemu_path).name,
                 "machine": machine_name,
                 "chip": chip,
                 "target_binary": source_rel,
                 "flash_image_size": target_flash_size,
-                "uart_output_excerpt": uart_log[:4096],
+                "probe_window_seconds": timeout_sec,
+                "timed_out_as_expected": timed_out,
+                "uart_output_excerpt": raw_out[:4096]
+                or "(No UART output emitted during boot window — likely an app-only binary without 2nd-stage bootloader)",
                 "esp_firmware": esp_meta,
             }
 
-            if uart_log:
+            if raw_out:
                 uart_file = work_dir / f"qemu_{machine_name}_uart.log"
-                uart_file.write_text(uart_log, encoding="utf-8", errors="replace")
+                uart_file.write_text(raw_out, encoding="utf-8", errors="replace")
                 result.findings.append(
                     Finding(
                         id="QEMU-ESP-0001",
@@ -273,14 +307,14 @@ class QemuUserProbeAnalyzer:
                             "and captured serial UART output."
                         ),
                         file_path=source_rel,
-                        evidence=uart_log[:300],
+                        evidence=raw_out[:300],
                     )
                 )
         finally:
             flash_img.unlink(missing_ok=True)
 
     def _select_probe_target(
-            self, ctx: AnalysisContext, elf_binaries: list[ElfBinaryInfo]
+        self, ctx: AnalysisContext, elf_binaries: list[ElfBinaryInfo]
     ) -> tuple[ElfBinaryInfo, Path, Path, list[str]] | None:
         elf_by_rel = {e.relative_path: e for e in elf_binaries}
 
