@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from firmware_analyzer.adapters.analyzers.elf import ElfAnalyzer
+from firmware_analyzer.adapters.analyzers.esp_firmware import EspFirmwareAnalyzer
 from firmware_analyzer.adapters.analyzers.hash_inventory import HashInventoryAnalyzer
 from firmware_analyzer.adapters.analyzers.qemu_probe import QemuUserProbeAnalyzer
 from firmware_analyzer.adapters.analyzers.sbom import SbomDiscoveryAnalyzer
@@ -18,6 +19,7 @@ def build_default_engine() -> FirmwareAnalysisEngine:
             RecursiveExtractionStep(),
             HashInventoryAnalyzer(),
             ElfAnalyzer(),
+            EspFirmwareAnalyzer(),
             StringsAnalyzer(),
             YaraScannerAnalyzer(),
             SbomDiscoveryAnalyzer(),

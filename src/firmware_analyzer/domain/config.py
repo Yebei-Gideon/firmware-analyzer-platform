@@ -23,6 +23,7 @@ class AnalyzersConfig(BaseModel):
     strings: bool = True
     redact_secrets: bool = True
     elf: bool = True
+    esp_firmware: bool = True
     sbom: bool = True
     yara: bool = False
     vulnerability_matching: bool = True

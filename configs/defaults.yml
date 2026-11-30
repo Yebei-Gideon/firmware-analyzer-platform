@@ -10,6 +10,7 @@ extraction:
 analyzers:
   strings: true
   elf: true
+  esp_firmware: true
   sbom: true
   yara: true
   qemu_emulation: true
