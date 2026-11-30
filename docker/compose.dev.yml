@@ -1,3 +1,4 @@
+# docker/compose.dev.yml
 name: firmware-analyzer-dev
 
 x-dev-app: &dev-app
@@ -47,6 +48,27 @@ services:
       - fa_dev_frontend
       - fa_dev_backend
 
+  web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+      target: dev
+    container_name: fa-dev-web
+    environment:
+      NUXT_API_INTERNAL_URL: http://api:8080
+    ports:
+      - "3000:3000"
+    volumes:
+      - ../web/app:/app/app
+      - ../web/public:/app/public
+      - ../web/nuxt.config.ts:/app/nuxt.config.ts
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - fa_dev_frontend
+    restart: unless-stopped
+
   worker:
     <<: *dev-app
     container_name: fa-dev-worker
@@ -75,7 +97,7 @@ services:
   redis:
     image: redis:8.12.0-alpine3.23
     container_name: fa-dev-redis
-    command: [ "redis-server", "--appendonly", "yes" ]
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "6379:6379"
     volumes:
@@ -83,7 +105,7 @@ services:
     networks:
       - fa_dev_backend
     healthcheck:
-      test: [ "CMD", "redis-cli", "ping" ]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -125,7 +147,7 @@ services:
       - fa_dev_frontend
       - fa_dev_backend
     healthcheck:
-      test: [ "CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1" ]
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
