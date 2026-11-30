@@ -1,495 +1,480 @@
 # Firmware Analyzer Platform
 
-A modern **firmware analysis platform** built with **Python + Docker** that supports both:
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg)](https://fastapi.tiangolo.com)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](https://docs.docker.com/compose/)
 
-- **CLI** usage (local, CI, offline workflows)
-- **Async API service** (FastAPI) for scalable submissions and retrieval
+A modular **firmware Software Composition Analysis (SCA) and binary security platform** built with **Python 3.12+ and
+Docker**. It supports both:
 
-The platform performs **containerized firmware extraction**, runs multiple **static analyzers** (strings/ELF/YARA/SBOM/vulnerability matching), and includes **QEMU user-mode emulation (best-effort)** across multiple architectures. Analysis outputs are stored as durable **artifacts in S3-compatible object storage (MinIO)** and downloaded via **presigned URL redirects**.
+- **CLI Usage (`fa`):** Local triage, air-gapped/offline environments, and CI/CD security gates.
+- **Async REST API (`FastAPI` + `RQ`):** Scalable multi-worker submissions, live progress tracking, and presigned
+  artifact retrieval.
 
-> Intended for authorized security research only.
+The platform performs **containerized recursive firmware extraction**, runs **pluggable static analyzers**
+(Strings/Secrets, ELF hardening, YARA, SBOM generation, OSV/NVD CVE matching), and executes **best-effort QEMU user-mode
+emulation** across multiple CPU architectures. All outputs are stored durably in **S3-compatible object storage (
+RustFS)**.
+
+> **Legal Notice:** Intended strictly for authorized security research, vulnerability management, and defensive
+> auditing.
 
 ---
 
 ## Table of Contents
 
-- [Why this project](#why-this-project)
-- [Key features (v1)](#key-features-v1)
-- [Tech stack](#tech-stack)
-- [High-level architecture](#high-level-architecture)
-- [Repository structure (root)](#repository-structure-root)
-- [Runtime workspace layout](#runtime-workspace-layout)
-- [API overview](#api-overview)
-- [CLI overview](#cli-overview)
-- [Docker quick start (recommended)](#docker-quick-start-recommended)
+- [Key Capabilities](#key-capabilities)
+- [Quick Start (Docker Compose)](#quick-start-docker-compose)
+- [CLI Usage](#cli-usage)
+- [API Reference](#api-reference)
 - [Configuration](#configuration)
-- [Artifacts and MinIO/S3 storage](#artifacts-and-minios3-storage)
-- [QEMU user-mode emulation (v1)](#qemu-user-mode-emulation-v1)
-- [Failure behavior (fail-open artifacts)](#failure-behavior-fail-open-artifacts)
-- [Security & safety](#security--safety)
-- [Testing](#testing)
-- [Roadmap](#roadmap)
-- [License & disclaimer](#license--disclaimer)
+- [System Architecture & Repository Layout](#system-architecture--repository-layout)
+- [Pipeline Execution Flow & Workspace Schema](#pipeline-execution-flow--workspace-schema)
+- [Security & Isolation Model](#security--isolation-model)
+- [Development & Contributing](#development--contributing)
+- [Project Roadmap](#project-roadmap)
+- [License & Disclaimer](#license--disclaimer)
 
 ---
 
-## Why this project
+## Key Capabilities
 
-Firmware analysis often becomes a one-off script that is hard to scale, hard to test, and hard to integrate with teams. This project aims to provide:
-
-- **A reusable analysis engine** (library-first design)
-- A **thin CLI** and a **thin API** that call the same engine
-- **Async-by-default** analysis with run tracking
-- Durable, shareable **artifacts** stored in MinIO/S3
-- A modern, extensible codebase that supports future analyzers and plugins
-
----
-
-## Key features (v1)
-
-### 1) Async API (FastAPI + RQ + Redis)
-- `POST /v1/analyses` uploads a firmware file and returns a `run_id` (202 Accepted)
-- Worker processes analysis asynchronously
-- `GET /v1/analyses/{run_id}` returns status + progress events
-- `GET /v1/analyses/{run_id}/result` returns final (or partial) `result.json`
-- `GET /v1/analyses/{run_id}/artifacts/{name}` returns **302 redirect** to a presigned MinIO/S3 URL
-
-### 2) Containerized extraction (format-aware + fallback)
-- File type detection via `libmagic`
-- Extraction strategies (best-effort):
-  - SquashFS → `unsquashfs`
-  - JFFS2 → `jefferson`
-  - UBI → `ubireader_extract_files`
-  - ZIP/7z/tar.* → archive tools
-  - fallback: `binwalk` (configurable)
-
-### 3) Static analyzers
-- **Strings analyzer (rules-driven)**
-  - credentials/secrets patterns (**redacted evidence by default**)
-  - URLs/IPs/emails/ports
-  - crypto material (PEM headers, key-like blobs)
-  - suspicious commands and paths
-- **ELF analyzer**
-  - architecture detection
-  - entry point
-  - imports/exports (best effort)
-  - security mitigations (NX/PIE/RELRO/canary/fortify — best effort)
-- **YARA analyzer** (optional; runs if enabled and dependency installed)
-- **SBOM/component identification (heuristic v1)**
-  - finds component/version hints in extracted files
-- **Vulnerability matching**
-  - OSV (primary) + NVD (secondary; rate-limited)
-- **Hash inventory**
-  - streaming SHA256 for extracted files (size-limited, configurable)
-
-### 4) QEMU user-mode emulation (must-have, v1)
-- Best-effort emulation via `qemu-*-static` + `chroot`
-- Supported architectures (v1):
-  - ARM (`qemu-arm-static`)
-  - ARM64 (`qemu-aarch64-static`)
-  - MIPS (`qemu-mips-static`)
-  - MIPSEL (`qemu-mipsel-static`)
-  - i386 (`qemu-i386-static`)
-  - x86_64 (`qemu-x86_64-static`)
-- Executes a controlled probe script (not a full boot) to gather runtime-like signals where possible
-- Produces emulation artifacts (log + summary JSON; optional pcap)
-
-### 5) Durable artifacts in MinIO/S3
-- Results and logs are uploaded to MinIO/S3 under `runs/{run_id}/...`
-- Artifact downloads are provided via presigned URL redirects
-
-### 6) Fail-open artifacts (even on failures)
-Even if analysis fails mid-pipeline, the system still uploads:
-- `result.json` (partial)
-- `errors/error.json`
-- `logs/run.log`
-- `manifest.json`
+1. **Async API & Worker Pipeline (`FastAPI` + `RQ` + `Redis`)**
+    - Non-blocking `POST /v1/analyses` returning `202 Accepted` with a deterministic `run_id`.
+    - Real-time status polling and structured progress events (`QUEUED` → `RUNNING` → `SUCCEEDED` / `FAILED`).
+    - Direct artifact downloads via HTTP `302` redirects to presigned RustFS/S3 URLs.
+2. **Format-Aware Recursive Extraction**
+    - Shannon entropy scanning to detect encrypted or high-entropy packed blobs early.
+    - `libmagic` identification routing to specialized extractors: **SquashFS** (`unsquashfs`), **JFFS2** (`jefferson`),
+      **UBI/UBIFS** (`ubireader`), standard archives (`7z`/`tar`/`zip`), and signature carving fallback (`binwalk`).
+3. **Static Security & SCA Analyzers**
+    - **SBOM & Dependency Discovery:** Parses package databases (`opkg`, `dpkg`, `apk`, `rpm`) and extracts version
+      signatures from compiled binaries into **CycloneDX 1.5** inventories (`sbom.cdx.json`).
+    - **Vulnerability Matching:** Queries local/offline **OSV** (primary) and **NVD** (secondary, rate-limited)
+      databases using CPEs and PURLs.
+    - **ELF Hardening Audit:** Inspects binary mitigations (`NX`, `PIE`, `RELRO`, `Stack Canaries`, `FORTIFY_SOURCE`),
+      CPU architectures, and dynamic symbols via `LIEF`.
+    - **Secrets & Rules Engine:** YAML-driven regex + entropy scanning for hardcoded credentials, private keys, and
+      network IOCs (redacted by default), plus optional **YARA** rule scanning.
+4. **Best-Effort QEMU User-Mode Emulation**
+    - Automatic architecture detection (`arm`, `aarch64`, `mips`, `mipsel`, `i386`, `x86_64`).
+    - Executes a controlled probe inside an isolated `chroot` via `qemu-*-static` (without executing vendor init
+      scripts) to capture runtime signals.
+5. **Fail-Open Durability**
+    - Mid-pipeline crashes still persist and upload partial `result.json`, `errors/error.json`, `errors/traceback.txt`,
+      `logs/run.log`, and `manifest.json`.
 
 ---
 
-## Tech stack
+## Quick Start (Docker Compose)
 
-### Python / app
-- **Python 3.12+**
-- **FastAPI** (API)
-- **Typer** (CLI)
-- **Pydantic v2** (schemas/config)
-- **RQ + Redis** (async job queue)
-- **boto3** (MinIO/S3 artifact storage)
-- **python-magic** + system **libmagic** (file type detection)
+### 1. Configure Environment
 
-### External firmware tools (in worker container)
-- `binwalk`, `unsquashfs` (squashfs-tools), `jefferson`, `ubireader`, `7z`, `unzip`, etc.
-
-### Emulation
-- `qemu-user-static` (qemu-*-static binaries)
-- optional: `tcpdump` for pcap capture
-
----
-
-## High-level architecture
-
-### Services (Docker Compose)
-- **api**: FastAPI service
-- **worker**: RQ worker that runs the analysis engine
-- **redis**: queue backend
-- **minio**: S3-compatible artifact store
-- **minio-init**: one-shot bucket creation
-
-### Data flow
-1. Client uploads firmware to API
-2. API creates a run workspace on `/work/runs/<run_id>`
-3. API enqueues `{run_id}` to Redis/RQ
-4. Worker consumes job, runs analysis pipeline, writes local artifacts
-5. Worker uploads artifacts to MinIO and writes `manifest.json`
-6. API serves run status and redirects artifact downloads to MinIO presigned URLs
-
----
-
-## Repository structure (root)
-
-This repository is intentionally organized so **CLI and API share the same engine**:
-
-```
-firmware-analyzer/
-├─ pyproject.toml
-├─ README.md
-├─ LICENSE
-├─ .gitignore
-├─ .env.example
-├─ docker/
-│  ├─ Dockerfile              # runtime image (API + worker + CLI)
-│  ├─ Dockerfile.dev          # optional dev image (linters/tests)
-│  ├─ compose.yml             # api + worker + redis + minio
-│  └─ entrypoint.sh           # dispatch FA_MODE=api|worker|cli
-├─ scripts/
-│  ├─ build_image.sh
-│  ├─ run_cli.sh
-│  └─ run_api.sh
-├─ configs/
-│  ├─ default.yml             # default AnalysisConfig (non-secret)
-│  └─ logging.yml             # logging config (json / console)
-├─ src/
-│  └─ firmware_analyzer/
-│     ├─ __init__.py
-│     ├─ version.py
-│     ├─ common/
-│     │  ├─ logging.py              # structured logging + per-run logs
-│     │  ├─ errors.py               # shared exception types
-│     │  ├─ paths.py                # workspace and artifact path helpers
-│     │  ├─ hashing.py              # streaming hashes
-│     │  ├─ subprocess_runner.py    # safe subprocess runner with timeouts
-│     │  └─ time.py                 # timestamps/durations
-│     ├─ domain/
-│     │  ├─ models.py               # Finding, ArtifactRef, AnalysisResult, RunRecord, etc.
-│     │  ├─ config.py               # AnalysisConfig (Pydantic)
-│     │  └─ events.py               # progress events / metrics
-│     ├─ application/
-│     │  ├─ engine.py               # FirmwareAnalysisEngine (pipeline runner)
-│     │  ├─ context.py              # AnalysisContext (workspace, config, stores)
-│     │  ├─ interfaces.py           # AnalyzerStep, Extractor, VulnProvider, Reporter, stores
-│     │  ├─ pipeline.py             # default pipeline composition (with weights)
-│     │  └─ result_store.py         # persist results (fs); read manifest/results
-│     ├─ adapters/
-│     │  ├─ extractors/
-│     │  │  ├─ base.py
-│     │  │  ├─ magic_detector.py
-│     │  │  ├─ squashfs.py
-│     │  │  ├─ jffs2.py
-│     │  │  ├─ ubi.py
-│     │  │  ├─ archive.py           # zip/7z/tar
-│     │  │  └─ binwalk.py
-│     │  ├─ analyzers/
-│     │  │  ├─ strings.py
-│     │  │  ├─ elf.py
-│     │  │  ├─ yara.py
-│     │  │  ├─ sbom.py              # optional but recommended
-│     │  │  ├─ hash_inventory.py
-│     │  │  └─ emulation_qemu_user.py   # QEMU user-mode probe step (v1)
-│     │  ├─ vulnerability/
-│     │  │  ├─ osv.py
-│     │  │  ├─ nvd.py
-│     │  │  └─ matchers.py
-│     │  ├─ reporting/
-│     │  │  ├─ json_reporter.py
-│     │  │  ├─ pdf_reporter.py
-│     │  │  └─ sarif_reporter.py
-│     │  ├─ storage/
-│     │  │  └─ s3_artifact_store.py     # MinIO/S3 artifact store + presign
-│     │  └─ queue/
-│     │     └─ rq_queue.py              # enqueue run_id -> RQ job
-│     ├─ api/
-│     │  ├─ main.py                # FastAPI app entrypoint
-│     │  ├─ deps.py                # dependency injection
-│     │  ├─ schemas.py             # request/response DTOs
-│     │  ├─ worker.py              # RQ worker entrypoint (kept under api/ to match repo layout)
-│     │  ├─ tasks.py               # process_run(run_id) task function
-│     │  ├─ routes/
-│     │  │  ├─ health.py
-│     │  │  ├─ analyses.py         # create/status/get results
-│     │  │  └─ artifacts.py        # 302 redirects to presigned URLs
-│     │  └─ auth/
-│     │     ├─ api_key.py          # optional API key auth
-│     │     └─ rbac.py             # optional RBAC
-│     ├─ cli/
-│     │  ├─ main.py                # Typer CLI root
-│     │  ├─ commands/
-│     │  │  ├─ analyze.py
-│     │  │  ├─ serve.py
-│     │  │  └─ validate.py
-│     │  └─ output.py
-│     └─ rules/
-│        ├─ strings_rules.yml
-│        └─ yara/
-│           └─ default.yar
-├─ tests/
-│  ├─ unit/
-│  ├─ integration/
-│  ├─ fixtures/
-│  │  ├─ firmware_samples/
-│  │  └─ elf_samples/
-│  └─ golden/
-│     └─ expected_reports/
-└─ .github/
-   └─ workflows/
-      ├─ ci.yml
-      └─ codeql.yml
-```
-
----
-
-## Runtime workspace layout
-
-The API and worker share a mounted volume at `/work` (configurable). Each run has a deterministic workspace:
-
-```
-/work/runs/<run_id>/
-├─ run.json                      # status + progress events
-├─ inputs/
-│  └─ firmware.bin
-├─ extracted/                    # extracted rootfs/tree
-├─ artifacts/
-│  ├─ result.json                # canonical analysis output (partial if failed)
-│  ├─ manifest.json              # artifact list and metadata
-│  ├─ errors/
-│  │  ├─ error.json              # concise failure info (only on failure)
-│  │  └─ traceback.txt           # full traceback (only on failure)
-│  ├─ reports/
-│  │  └─ report.pdf              # optional
-│  └─ emulation/
-│     ├─ emulation.log           # qemu/chroot logs
-│     └─ summary.json            # parsed probe results
-└─ logs/
-   └─ run.log
-```
-
-Artifacts are uploaded to MinIO/S3 using stable keys like:
-- `runs/<run_id>/result.json`
-- `runs/<run_id>/manifest.json`
-- `runs/<run_id>/logs/run.log`
-- `runs/<run_id>/errors/error.json`
-- `runs/<run_id>/emulation/emulation.log`
-
----
-
-## API overview
-
-### Submit analysis (async)
-`POST /v1/analyses` (multipart)
-- `firmware`: file
-- optional: config overrides (JSON or form field, v1 design choice)
-
-Response:
-- HTTP **202**
-- `{ "run_id": "...", "status_url": "...", "result_url": "..." }`
-
-### Poll status
-`GET /v1/analyses/{run_id}`
-- returns `QUEUED|RUNNING|SUCCEEDED|FAILED`
-- includes progress events and basic metrics if available
-
-### Get result JSON
-`GET /v1/analyses/{run_id}/result`
-- returns `result.json` if run finished
-- if run not finished: returns `202` (or `409`—implementation choice)
-
-### Download an artifact (presigned redirect)
-`GET /v1/analyses/{run_id}/artifacts/{artifact_name}`
-- returns HTTP **302** to a presigned MinIO/S3 URL
-
-Example:
 ```bash
-curl -v -L \
-  http://localhost:8080/v1/analyses/<run_id>/artifacts/artifacts/reports/report.pdf \
-  -o report.pdf
+cp .env.example .env
+
 ```
 
-> Note: `artifact_name` is the path-like name as recorded in `manifest.json`.
+### 2. Launch the Stack
+
+**Production Stack:**
+
+```bash
+docker compose -f docker/compose.yml up -d --build
+
+```
+
+**Development Stack (Hot-Reload + Exposed RustFS Console & Redis):**
+
+```bash
+docker compose -f docker/compose.yml -f docker/compose.dev.yml up --build
+
+```
+
+Services exposed locally:
+
+* **FastAPI Interactive Docs:** `http://localhost:8080/docs`
+* **Health Check:** `http://localhost:8080/healthz`
+* **RustFS Web Console:** `http://localhost:9001` *(enabled in `compose.dev.yml`)*
+* **RustFS S3 API:** `http://localhost:9000`
+* **Redis:** `localhost:6379` *(enabled in `compose.dev.yml`)*
+
+### 3. Submit a Sample Firmware
+
+```bash
+# Submit binary for async analysis
+curl -X POST http://localhost:8080/v1/analyses \
+  -F "firmware=@./tests/fixtures/firmware_samples/sample.bin"
+
+# Poll run status and progress events
+curl http://localhost:8080/v1/analyses/<run_id>
+
+# Retrieve canonical result JSON
+curl http://localhost:8080/v1/analyses/<run_id>/result
+
+# Download any artifact via presigned S3 redirect
+curl -L http://localhost:8080/v1/analyses/<run_id>/artifacts/sbom.cdx.json -o sbom.cdx.json
+
+```
 
 ---
 
-## CLI overview
+## CLI Usage
 
-The CLI is meant for:
-- local analysis (one-off)
-- CI pipelines
-- debugging/analyzer development
+The CLI invokes the exact same `FirmwareAnalysisEngine` as the API worker:
 
-Examples (planned):
 ```bash
-fa analyze ./firmware.bin --config configs/default.yml --format json
-fa serve --host 0.0.0.0 --port 8080
+# Run full local analysis
+fa analyze ./firmware.bin --config configs/default.yml --output ./out
+
+# Validate configuration YAML against Pydantic schema
 fa validate-config configs/default.yml
+
+# Start API server directly
+fa serve --host 0.0.0.0 --port 8080
+
 ```
 
 ---
 
-## Docker quick start (recommended)
+## API Reference
 
-### 1) Bring up the stack
-From repo root:
-```bash
-docker compose -f docker/compose.yml up --build
-```
-
-This starts:
-- API on `http://localhost:8080`
-- MinIO console on `http://localhost:9001`
-- Redis on `localhost:6379`
-
-### 2) Verify health
-```bash
-curl http://localhost:8080/healthz
-```
-
-### 3) MinIO console
-- Open: `http://localhost:9001`
-- Credentials come from `docker/compose.yml` (or `.env`)
+| Method | Endpoint                                 | Description                                                                             |
+|--------|------------------------------------------|-----------------------------------------------------------------------------------------|
+| `GET`  | `/healthz`                               | Liveness probe for API service                                                          |
+| `GET`  | `/readyz`                                | Readiness probe verifying Redis & RustFS connectivity                                   |
+| `POST` | `/v1/analyses`                           | Upload firmware binary (`multipart/form-data`); returns `202 Accepted` + `run_id`       |
+| `GET`  | `/v1/analyses/{run_id}`                  | Retrieve current state (`QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`) and progress events |
+| `GET`  | `/v1/analyses/{run_id}/result`           | Retrieve canonical `result.json` (or `202` while still running)                         |
+| `GET`  | `/v1/analyses/{run_id}/artifacts/{name}` | Return `302 Found` redirect to a time-limited presigned RustFS/S3 URL                   |
 
 ---
 
 ## Configuration
 
-### Default config
-- `configs/default.yml` defines defaults for:
-  - timeouts
-  - max workers
-  - which analyzers run
-  - size limits and safety controls
-  - emulation settings
+Runtime behavior is controlled via `configs/default.yml` and overridden by environment variables:
 
-### Environment variables
-Common env vars used by API/worker:
-
-- `FA_WORKDIR=/work`
-- `FA_RUNS_DIR=/work/runs`
-- `REDIS_URL=redis://redis:6379/0`
-- `FA_QUEUE_NAME=firmware-analyzer`
-- `S3_ENDPOINT_URL=http://minio:9000`
-- `S3_BUCKET=firmware-analyzer`
-- `AWS_ACCESS_KEY_ID=...`
-- `AWS_SECRET_ACCESS_KEY=...`
-- `FA_PRESIGN_EXPIRES_SECONDS=3600`
+| Environment Variable         | Default                 | Description                                                      |
+|------------------------------|-------------------------|------------------------------------------------------------------|
+| `FA_WORKDIR`                 | `/work`                 | Base shared workspace directory for API and worker               |
+| `FA_RUNS_DIR`                | `/work/runs`            | Directory containing per-run isolated workspaces                 |
+| `REDIS_URL`                  | `redis://redis:6379/0`  | Redis connection URI for RQ job queue                            |
+| `FA_QUEUE_NAME`              | `firmware-analyzer`     | Name of the RQ worker queue                                      |
+| `S3_ENDPOINT_URL`            | `http://rustfs:9000`    | S3-compatible RustFS internal endpoint                           |
+| `S3_PUBLIC_ENDPOINT_URL`     | `http://localhost:9000` | External endpoint used when signing client download URLs         |
+| `S3_BUCKET`                  | `firmware-analyzer`     | Bucket name for durable run artifacts                            |
+| `S3_FORCE_PATH_STYLE`        | `true`                  | Enforce path-style S3 addressing (`http://host:9000/bucket/key`) |
+| `AWS_ACCESS_KEY_ID`          | `rustfsadmin`           | RustFS/S3 access key                                             |
+| `AWS_SECRET_ACCESS_KEY`      | `rustfsadmin123`        | RustFS/S3 secret key                                             |
+| `FA_PRESIGN_EXPIRES_SECONDS` | `3600`                  | TTL in seconds for generated presigned artifact URLs             |
+| `NVD_API_KEY`                | -                       | Optional API key for higher NVD v2 rate limits                   |
 
 ---
 
-## Artifacts and MinIO/S3 storage
+## System Architecture & Repository Layout
 
-### Manifest
-Every run writes and uploads a `manifest.json` that lists:
-- artifact names
-- S3 key
-- size, sha256
-- content type
-- timestamps
+### Hexagonal Architecture (Ports & Adapters)
 
-The API uses this manifest to serve artifact downloads.
+The codebase enforces strict dependency inversion so that the core analysis engine has zero coupling to FastAPI, Typer,
+Redis, or RustFS:
 
-### Presigned URL redirect
-Artifact downloads are served as HTTP **302 redirects** to presigned URLs. This:
-- keeps API bandwidth low
-- supports large artifacts cleanly
-- works well with browsers and scripts (`curl -L`)
+```text
+┌─────────────────────────────────────────────────────────────┐
+│                    Driving Adapters (UI/IO)                 │
+│        CLI (Typer)          │       REST API (FastAPI)      │
+└──────────────┬──────────────┴───────────────┬───────────────┘
+               │                              │
+               ▼                              ▼
+┌─────────────────────────────────────────────────────────────┐
+│                   Application Layer (Core)                  │
+│   FirmwareAnalysisEngine  │  AnalysisContext  │  Pipeline   │
+└──────────────┬──────────────────────────────┬───────────────┘
+               │                              │
+               ▼                              ▼
+┌─────────────────────────────┐  ┌────────────────────────────┐
+│        Domain Layer         │  │   Driven Adapters (Infra)  │
+│  Models, Config, Events     │  │ Extractors, Analyzers, S3, │
+│  (Zero external deps)       │  │ RQ Queue, OSV/NVD Clients  │
+└─────────────────────────────┘  └────────────────────────────┘
+
+```
+
+**Dependency Rules:**
+
+1. `domain/` imports **only** the Python standard library and `pydantic`.
+2. `application/` imports **only** `domain/` and `common/`. It defines abstract protocols (`Extractor`, `AnalyzerStep`,
+   `VulnProvider`, `ArtifactStore`).
+3. `adapters/` implements those interfaces using third-party libraries (`LIEF`, `boto3`, `rq`, `httpx`) and external CLI
+   tools.
+4. `cli/` and `api/` act as thin entrypoints that construct an `AnalysisContext` and invoke `FirmwareAnalysisEngine`.
+
+### Directory Tree
+
+```text
+firmware-analyzer-platform/
+├── pyproject.toml                  # Build config, dependencies, Ruff/Pytest/Mypy settings
+├── README.md                       # Complete platform documentation
+├── LICENSE                         # GNU GPLv3
+├── .gitignore                      # Python, virtualenvs, /work, and .env ignores
+├── .dockerignore                   # Docker build context exclusions
+├── .env.example                    # Template environment variables
+│
+├── docker/
+│   ├── Dockerfile                  # Multi-stage runtime image (Python + native tools + QEMU)
+│   ├── Dockerfile.dev              # Dev image with pytest, ruff, mypy
+│   ├── compose.yml                 # Production stack: api, worker, redis, rustfs, rustfs-init
+│   ├── compose.dev.yml             # Dev overrides: live volume mounts, hot-reload, debug ports
+│   └── entrypoint.sh               # Mode router: FA_MODE=api | worker | cli | shell
+│
+├── scripts/
+│   ├── build_image.sh              # Build & tag runtime container
+│   ├── run_cli.sh                  # Wrapper to run CLI inside container
+│   └── sync_vuln_db.py             # Offline OSV/NVD SQLite cache builder
+│
+├── configs/
+│   ├── default.yml                 # Default AnalysisConfig (timeouts, limits, toggles)
+│   └── logging.yml                 # Structured JSON / console logging configuration
+│
+├── src/
+│   └── firmware_analyzer/
+│       ├── __init__.py
+│       ├── version.py              # Single source of truth for version string
+│       │
+│       ├── common/                 # Cross-cutting utilities
+│       │   ├── logging.py          # Context-aware logger (binds run_id to logs)
+│       │   ├── errors.py           # Domain exception hierarchy (ExtractionError, etc.)
+│       │   ├── paths.py            # Safe path resolution & Zip-Slip prevention
+│       │   ├── hashing.py          # Chunked SHA256/MD5 streaming calculators
+│       │   ├── subprocess_runner.py# Hardened subprocess wrapper (timeout, memory limits)
+│       │   └── time.py             # UTC ISO-8601 timestamps & monotonic timers
+│       │
+│       ├── domain/                 # Pure data structures & schemas
+│       │   ├── models.py           # AnalysisResult, Finding, Component, CVE, RunRecord
+│       │   ├── config.py           # Pydantic AnalysisConfig & sub-configs
+│       │   └── events.py           # StepStarted, StepCompleted, ProgressEvent
+│       │
+│       ├── application/            # Orchestration & interfaces
+│       │   ├── engine.py           # FirmwareAnalysisEngine (executes steps + fail-open)
+│       │   ├── context.py          # AnalysisContext (paths, config, logger, stores)
+│       │   ├── interfaces.py       # Protocol classes for Extractors/Analyzers/Stores
+│       │   ├── pipeline.py         # Ordered pipeline builder with progress weights
+│       │   └── result_store.py     # Local filesystem state & manifest manager
+│       │
+│       ├── adapters/               # Concrete implementations
+│       │   ├── extractors/
+│       │   │   ├── base.py         # BaseExtractor with depth & size guards
+│       │   │   ├── magic_detector.py # libmagic + entropy classifier
+│       │   │   ├── squashfs.py     # unsquashfs wrapper
+│       │   │   ├── jffs2.py        # jefferson wrapper
+│       │   │   ├── ubi.py          # ubireader_extract_files wrapper
+│       │   │   ├── archive.py      # 7z / tar / zip extractor
+│       │   │   └── binwalk.py      # Recursive signature carving fallback
+│       │   ├── analyzers/
+│       │   │   ├── hash_inventory.py # File tree & SHA256 inventory
+│       │   │   ├── strings.py      # Regex secret/IOC scanner with redaction
+│       │   │   ├── elf.py          # LIEF ELF headers, symbols & checksec audit
+│       │   │   ├── yara.py         # Optional YARA rule matcher
+│       │   │   ├── sbom.py         # Package DB + binary version string extractor
+│       │   │   └── emulation_qemu_user.py # QEMU user-mode chroot probe
+│       │   ├── vulnerability/
+│       │   │   ├── osv.py          # OSV API / local SQLite client
+│       │   │   ├── nvd.py          # NVD API v2 client with rate-limiting
+│       │   │   └── matchers.py     # PURL/CPE normalization & version range matcher
+│       │   ├── reporting/
+│       │   │   ├── json_reporter.py# Canonical result.json serializer
+│       │   │   ├── sarif_reporter.py # SARIF v2.1.0 export for GitHub/CI
+│       │   │   └── cyclonedx_reporter.py # CycloneDX 1.5 SBOM export
+│       │   ├── storage/
+│       │   │   └── s3_artifact_store.py # boto3 RustFS/S3 uploader & presigner
+│       │   └── queue/
+│       │       └── rq_queue.py     # Redis RQ job enqueuer
+│       │
+│       ├── api/                    # FastAPI REST service
+│       │   ├── main.py             # App factory, lifespan, exception handlers
+│       │   ├── deps.py             # Dependency injection providers
+│       │   ├── schemas.py          # HTTP Request/Response DTOs
+│       │   ├── worker.py           # RQ worker boot script
+│       │   ├── tasks.py            # RQ task entrypoint: process_run(run_id)
+│       │   ├── routes/
+│       │   │   ├── health.py       # /healthz and /readyz
+│       │   │   ├── analyses.py     # POST /v1/analyses, GET status & result
+│       │   │   └── artifacts.py    # GET /v1/analyses/{id}/artifacts/{path}
+│       │   └── auth/
+│       │       └── api_key.py      # X-API-Key header dependency
+│       │
+│       ├── cli/                    # Typer CLI application
+│       │   ├── main.py             # Root Typer app (`fa`)
+│       │   ├── commands/
+│       │   │   ├── analyze.py      # `fa analyze`
+│       │   │   ├── serve.py        # `fa serve`
+│       │   │   └── validate.py     # `fa validate-config`
+│       │   └── output.py           # Rich terminal tables & progress bars
+│       │
+│       └── rules/                  # Embedded detection rules
+│           ├── strings_rules.yml   # Secret & credential regex rules
+│           └── yara/
+│               └── default.yar     # Malware, backdoor & crypto constants rules
+│
+├── tests/
+│   ├── conftest.py                 # Shared fixtures (temp workspaces, mock S3)
+│   ├── unit/                       # Fast, isolated tests (no external binaries)
+│   ├── integration/                # End-to-end pipeline tests with real tools
+│   ├── fixtures/
+│   │   ├── firmware_samples/       # Synthetic SquashFS/tar test images
+│   │   └── elf_samples/            # Small compiled ARM/MIPS/x86 test ELFs
+│   └── golden/
+│       └── expected_reports/       # Normalized JSON snapshots for regression tests
+│
+└── .github/
+    └── workflows/
+        ├── ci.yml                  # Lint (Ruff), Typecheck (Mypy), Unit Tests (Pytest)
+        └── codeql.yml              # Security static analysis
+
+```
 
 ---
 
-## QEMU user-mode emulation (v1)
+## Pipeline Execution Flow & Workspace Schema
 
-### What v1 emulation does
-- Detects likely architecture based on extracted ELF headers
-- Runs a controlled probe inside a chroot using `qemu-*-static`
-- Collects best-effort output and emits findings
+### Execution Steps
 
-### What v1 emulation does NOT do
-- It does **not** reliably boot arbitrary firmware images (system-mode boot requires kernels/initrds and device modeling)
-- It does **not** run vendor init scripts by default (safety)
+1. **Workspace Initialization:** `AnalysisContext` creates `/work/runs/<run_id>/` and computes input SHA256.
+2. **Entropy & Magic Triage:** Computes Shannon entropy across blocks; if entropy exceeds `7.95` across >90% of blocks,
+   flags image as likely encrypted (`EncryptedFirmwareWarning`) and skips heavy carving.
+3. **Recursive Extraction:** Runs format-specific extractors up to `max_extraction_depth` (default: `4`), enforcing
+   symlink and path traversal sanitization.
+4. **Static Analyzers:**
+
+* `HashInventoryAnalyzer` → builds file manifest and SHA256 inventory
+* `ElfAnalyzer` → extracts CPU architecture, `checksec` flags, and dynamic libraries
+* `StringsAnalyzer` → extracts redacted secrets, URLs, IPs, and private keys
+* `YaraAnalyzer` → runs `.yar` rulesets
+* `SbomAnalyzer` → parses `/usr/lib/opkg/status`, `/var/lib/dpkg/status`, `/lib/apk/db/installed`, and binary version
+  strings
+
+
+5. **Vulnerability Correlation:** Maps discovered `Component` records to CPEs/PURLs and queries `OSV` / `NVD` providers.
+6. **QEMU User-Mode Probe (Optional):** Copies matching `qemu-<arch>-static` into `extracted/`, executes bounded probe
+   inside `chroot`, cleans up binary, and records output.
+7. **Reporting & Fail-Open Upload:** Writes `result.json`, `sbom.cdx.json`, `manifest.json`, and uploads all artifacts
+   to `s3://<bucket>/runs/<run_id>/` even if an intermediate step raised an exception.
+
+### Runtime Workspace Layout
+
+```text
+/work/runs/<run_id>/
+├── run.json                        # Mutable state & progress event log
+├── inputs/
+│   └── firmware.bin                # Original uploaded binary
+├── extracted/                      # Unpacked root filesystem(s)
+├── artifacts/
+│   ├── result.json                 # Canonical analysis report
+│   ├── sbom.cdx.json               # CycloneDX 1.5 SBOM
+│   ├── manifest.json               # Index of all artifacts (size, sha256, mime)
+│   ├── errors/
+│   │   ├── error.json              # Structured failure metadata (if failed)
+│   │   └── traceback.txt           # Stack trace (if failed)
+│   └── emulation/
+│       ├── emulation.log           # QEMU stdout/stderr
+│       └── summary.json            # Parsed runtime findings
+└── logs/
+    └── run.log                     # Full structured execution log
+
+```
+
+---
+
+## Security & Isolation Model
+
+Because the platform processes untrusted, potentially malicious, or corrupted firmware binaries, security isolation is
+enforced across every layer:
+
+* **Malicious Archives (Zip Bombs / Path Traversal):** Mitigated via strict extraction size quotas, recursion depth
+  limits (`max_extraction_depth`), and `common.paths.safe_join()` canonical path validation.
+* **Host Execution via Emulation:** QEMU user-mode emulation (`qemu-*-static`) runs inside an isolated `chroot` within
+  the worker container (`cap_drop: ["ALL"]`, `cap_add: ["SYS_CHROOT"]`, non-root UID `10001`). Vendor `/etc/init.d` and
+  startup scripts are **never** executed automatically in v1.
+* **Resource Exhaustion (DoS):** Every external binary invocation (`unsquashfs`, `binwalk`, `jefferson`, `qemu`) runs
+  under `common.subprocess_runner` with hard wall-clock timeouts and stdout/stderr byte caps.
+* **Network Segmentation:** The `worker` container operates on an isolated internal Docker bridge (`backend_net`),
+  blocking direct external inbound traffic and restricting egress.
+* **Credential Leakage in Reports:** The strings analyzer redacts matched secrets/keys by default before persisting
+  `result.json` or uploading artifacts to RustFS/S3.
+* **Reporting Vulnerabilities:** Please report security issues in this platform privately via GitHub Security Advisories
+  rather than opening public issues with exploit details.
 
 ---
 
-## Failure behavior (fail-open artifacts)
+## Development & Contributing
 
-If any step fails:
-- run status becomes `FAILED`
-- `result.json` is still written (partial) and uploaded
-- `errors/error.json` + `errors/traceback.txt` are created and uploaded
-- `logs/run.log` is uploaded
+### Local Environment Setup
 
-This makes failures diagnosable and supports partial results.
+```bash
+# 1. Create virtual environment and install dev dependencies
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+
+# 2. Start backing infrastructure services (Redis + RustFS)
+docker compose -f docker/compose.yml -f docker/compose.dev.yml up -d redis rustfs rustfs-init
+
+# 3. Run FastAPI server and RQ worker locally
+uvicorn firmware_analyzer.api.main:app --reload --port 8080
+python -m firmware_analyzer.api.worker
+
+```
+
+### Code Quality & Testing
+
+All contributions must pass strict type checking (`mypy --strict`), linting (`ruff`), and test suites:
+
+```bash
+ruff check src tests
+ruff format --check src tests
+mypy src
+pytest tests/unit
+pytest --cov=firmware_analyzer --cov-report=term-missing
+
+```
+
+### Extending the Platform
+
+* **Adding a Static Analyzer:** Implement the `AnalyzerStep` protocol (`name: str`,
+  `run(self, ctx: AnalysisContext, result: AnalysisResult) -> None`) in `src/firmware_analyzer/adapters/analyzers/`,
+  register it in `application/pipeline.py`, and add unit tests under `tests/unit/analyzers/`.
+* **Adding a Filesystem Extractor:** Subclass `BaseExtractor` in `src/firmware_analyzer/adapters/extractors/` to inherit
+  depth/quota guards and register its `libmagic` signature in `magic_detector.py`.
+* **Architecture Guardrails:** Never import `fastapi`, `typer`, `boto3`, or `redis` in `domain/` or `application/`.
+  Always invoke subprocesses via `common.subprocess_runner.run_command()` without `shell=True`.
+
+---
+
+## Project Roadmap
+
+* **Phase 0 - Foundation:** `pyproject.toml`, `domain/config.py`, `domain/models.py`, `common/subprocess_runner.py`,
+  `common/paths.py`, and Docker/RustFS stack.
+* **Phase 1 - MVP Engine (`v0.1.0`):** Shannon entropy triage, `SquashFS` / `Archive` / `Binwalk` extractors, `LIEF` ELF
+  hardening analyzer, redacted `Strings` scanner, `fa analyze` CLI, and golden snapshot tests.
+* **Phase 2 - SBOM & CVE Matching (`v0.2.0`):** Package DB parsers (`opkg`, `dpkg`, `apk`, `rpm`), compiled binary
+  version heuristics (`BusyBox`, `OpenSSL`, `Dropbear`), CycloneDX 1.5 export, and OSV/NVD correlation.
+* **Phase 3 - Async API & RustFS Durability (`v0.3.0`):** `S3ArtifactStore` with path-style presigned redirects,
+  fail-open artifact uploads, FastAPI `/v1/analyses` endpoints, and RQ worker pipeline.
+* **Phase 4 - QEMU Emulation & YARA (`v1.0.0`):** Multi-arch `qemu-*-static` chroot probe, `yara-python` rule scanner,
+  SARIF v2.1.0 CI export, and `JFFS2` / `UBI` flash extractors.
+* **Phase 5 - Post-v1 (`v1.x – v2.0`):** Bare-metal/RTOS function hashing (Ghidra headless), vendor security backport
+  detection, PostgreSQL run indexing, and multi-tenant RBAC/quotas.
 
 ---
 
-## Security & safety
-
-Firmware analysis can be dangerous. Recommended safety practices:
-- Run analysis inside containers (default)
-- Prefer isolated docker networks for worker execution
-- Enforce strict timeouts and max file sizes
-- Redact secrets in findings evidence by default
-- Do not execute firmware init scripts automatically in v1 emulation
-
----
-
-## Testing
-
-Recommended test strategy:
-- **Unit tests**: helpers, store implementations, schema validation
-- **Golden tests**: normalized `result.json` outputs for fixture firmware archives
-- **Integration tests**: run pipeline steps on small fixtures in CI (optional)
-
-Folder structure:
-- `tests/unit/`
-- `tests/integration/`
-- `tests/fixtures/`
-- `tests/golden/`
-
----
-
-## Roadmap
-
-- **v1**
-  - containerized extraction
-  - strings/ELF/YARA/hash analyzers
-  - SBOM heuristics + OSV + NVD matching
-  - QEMU user-mode emulation probe
-  - async API + CLI
-  - MinIO artifacts with presigned redirects
-- **v1.x**
-  - SARIF output
-  - stronger component identification
-  - better vulnerability severity parsing
-  - retention/cleanup policies
-- **v2**
-  - optional system-mode emulation attempts when kernel/initrd available
-  - DB-backed run indexing (Postgres)
-  - multi-tenant auth and quotas
-
----
-<!--
-## License & disclaimer
+## License & Disclaimer
 
 ### License
 
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** - see
+the [LICENSE](https://www.google.com/search?q=./LICENSE) file for full details.
 
 ### Disclaimer
-This tool is provided for educational and authorized security research. You are responsible for ensuring you have permission to analyze any firmware you submit.
--->
+
+This software is provided for educational and authorized security testing purposes only. Users are solely responsible
+for complying with applicable laws and obtaining authorization before analyzing proprietary firmware images.

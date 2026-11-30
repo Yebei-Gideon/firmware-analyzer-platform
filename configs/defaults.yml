@@ -1,0 +1,11 @@
+extraction:
+  max_depth: 4
+  max_extracted_mb: 1024
+  timeout_seconds: 120
+
+analyzers:
+  strings: true
+  elf: true
+  sbom: true
+  yara: false
+  qemu_emulation: false

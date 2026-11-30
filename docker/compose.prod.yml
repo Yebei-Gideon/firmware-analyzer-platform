@@ -1,0 +1,166 @@
+name: firmware-analyzer-prod
+
+x-prod-app: &prod-app
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+    target: runtime
+  image: firmware-analyzer:prod
+  env_file:
+    - ../.env.prod
+  environment:
+    FA_ENV: production
+    FA_LOG_LEVEL: INFO
+    FA_LOG_FORMAT: json
+    FA_WORKDIR: /work
+    FA_RUNS_DIR: /work/runs
+    REDIS_URL: redis://redis:6379/0
+    S3_ENDPOINT_URL: http://rustfs:9000
+    S3_FORCE_PATH_STYLE: "true"
+  volumes:
+    - fa_prod_work:/work
+  restart: always
+
+services:
+  api:
+    <<: *prod-app
+    container_name: fa-prod-api
+    environment:
+      FA_MODE: api
+      FA_ENV: production
+      FA_WORKDIR: /work
+      FA_RUNS_DIR: /work/runs
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://rustfs:9000
+      S3_FORCE_PATH_STYLE: "true"
+    ports:
+      - "${FA_API_PORT:-8080}:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
+    networks:
+      - fa_prod_frontend
+      - fa_prod_backend
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+
+  worker:
+    <<: *prod-app
+    container_name: fa-prod-worker
+    environment:
+      FA_MODE: worker
+      FA_ENV: production
+      FA_WORKDIR: /work
+      FA_RUNS_DIR: /work/runs
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://rustfs:9000
+      S3_FORCE_PATH_STYLE: "true"
+    depends_on:
+      redis:
+        condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
+    networks:
+      - fa_prod_backend
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_CHROOT
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 6G
+        reservations:
+          cpus: "1.0"
+          memory: 1G
+
+  redis:
+    image: redis:8.12.0-alpine3.23
+    container_name: fa-prod-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - fa_prod_redis_data:/data
+    networks:
+      - fa_prod_backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: always
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    container_name: fa-prod-rustfs
+    env_file:
+      - ../.env.prod
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_ACCESS_KEY: ${AWS_ACCESS_KEY_ID}
+      RUSTFS_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY}
+      RUST_LOG: warn
+    ports:
+      - "9000:9000"
+    volumes:
+      - fa_prod_rustfs_data:/data
+    networks:
+      - fa_prod_frontend
+      - fa_prod_backend
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: always
+
+  rustfs-init:
+    image: amazon/aws-cli:2.42.7
+    container_name: fa-prod-rustfs-init
+    env_file:
+      - ../.env.prod
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+    networks:
+      - fa_prod_backend
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket "${S3_BUCKET:-firmware-analyzer-prod}" 2>/dev/null || \
+        aws --endpoint-url http://rustfs:9000 s3api create-bucket --bucket "${S3_BUCKET:-firmware-analyzer-prod}"
+        exit 0
+
+volumes:
+  fa_prod_work:
+  fa_prod_redis_data:
+  fa_prod_rustfs_data:
+
+networks:
+  fa_prod_frontend:
+    driver: bridge
+  fa_prod_backend:
+    driver: bridge

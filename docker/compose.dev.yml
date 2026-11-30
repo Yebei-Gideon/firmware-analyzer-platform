@@ -1,0 +1,151 @@
+name: firmware-analyzer-dev
+
+x-dev-app: &dev-app
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+    target: dev
+  image: firmware-analyzer:dev
+  env_file:
+    - ../.env.dev
+  environment:
+    FA_ENV: development
+    FA_LOG_LEVEL: DEBUG
+    FA_LOG_FORMAT: console
+    FA_WORKDIR: /work
+    FA_RUNS_DIR: /work/runs
+    REDIS_URL: redis://redis:6379/0
+    S3_ENDPOINT_URL: http://rustfs:9000
+    S3_FORCE_PATH_STYLE: "true"
+  volumes:
+    - ../src:/app/src
+    - ../configs:/app/configs
+    - ../tests:/app/tests
+    - fa_dev_work:/work
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *dev-app
+    container_name: fa-dev-api
+    environment:
+      FA_MODE: api
+      FA_ENV: development
+      FA_WORKDIR: /work
+      FA_RUNS_DIR: /work/runs
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://rustfs:9000
+      S3_FORCE_PATH_STYLE: "true"
+    ports:
+      - "${FA_API_PORT:-8080}:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
+    networks:
+      - fa_dev_frontend
+      - fa_dev_backend
+
+  worker:
+    <<: *dev-app
+    container_name: fa-dev-worker
+    environment:
+      FA_MODE: worker
+      FA_ENV: development
+      FA_WORKDIR: /work
+      FA_RUNS_DIR: /work/runs
+      REDIS_URL: redis://redis:6379/0
+      S3_ENDPOINT_URL: http://rustfs:9000
+      S3_FORCE_PATH_STYLE: "true"
+    depends_on:
+      redis:
+        condition: service_healthy
+      rustfs-init:
+        condition: service_completed_successfully
+    networks:
+      - fa_dev_backend
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_CHROOT
+    security_opt:
+      - no-new-privileges:true
+
+  redis:
+    image: redis:8.12.0-alpine3.23
+    container_name: fa-dev-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - fa_dev_redis_data:/data
+    networks:
+      - fa_dev_backend
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  rustfs:
+    image: rustfs/rustfs:1.0.7
+    container_name: fa-dev-rustfs
+    env_file:
+      - ../.env.dev
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_ACCESS_KEY: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin123}
+      RUST_LOG: info
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - fa_dev_rustfs_data:/data
+    networks:
+      - fa_dev_frontend
+      - fa_dev_backend
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  rustfs-init:
+    image: amazon/aws-cli:2.42.7
+    container_name: fa-dev-rustfs-init
+    env_file:
+      - ../.env.dev
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-rustfsadmin}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-rustfsadmin123}
+      AWS_DEFAULT_REGION: ${S3_REGION:-us-east-1}
+    networks:
+      - fa_dev_backend
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        aws --endpoint-url http://rustfs:9000 s3api head-bucket --bucket "${S3_BUCKET:-firmware-analyzer-dev}" 2>/dev/null || \
+        aws --endpoint-url http://rustfs:9000 s3api create-bucket --bucket "${S3_BUCKET:-firmware-analyzer-dev}"
+        exit 0
+
+volumes:
+  fa_dev_work:
+  fa_dev_redis_data:
+  fa_dev_rustfs_data:
+
+networks:
+  fa_dev_frontend:
+    driver: bridge
+  fa_dev_backend:
+    driver: bridge
