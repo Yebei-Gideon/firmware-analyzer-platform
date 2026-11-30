@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import select
 import shutil
+import signal
 import struct
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -119,12 +123,12 @@ class QemuUserProbeAnalyzer:
         output_excerpt = combined_output[:600]
 
         is_busybox_usage = (
-            target_path.name == "busybox"
-            and (
-                "BusyBox v" in combined_output
-                or "Currently defined functions:" in combined_output
-                or "Usage: busybox" in combined_output
-            )
+                target_path.name == "busybox"
+                and (
+                        "BusyBox v" in combined_output
+                        or "Currently defined functions:" in combined_output
+                        or "Usage: busybox" in combined_output
+                )
         )
         succeeded = returncode == 0 or is_busybox_usage
 
@@ -159,10 +163,10 @@ class QemuUserProbeAnalyzer:
             )
 
     def _run_esp_system_probe(
-        self,
-        ctx: AnalysisContext,
-        result: AnalysisResult,
-        esp_meta: dict[str, Any],
+            self,
+            ctx: AnalysisContext,
+            result: AnalysisResult,
+            esp_meta: dict[str, Any],
     ) -> None:
         images = esp_meta.get("images") or []
         if not images:
@@ -227,9 +231,11 @@ class QemuUserProbeAnalyzer:
         is_app_only = image_offset == 0 and len(images) == 1
 
         if is_app_only:
-            # Place standalone app binary at 0x10000 and synthesize a valid 2nd-stage
-            # stub bootloader + partition table so ROM passes signature/checksum checks
-            # and jumps to the application segments.
+            ctx.logger.info(
+                "Synthesizing %s stub bootloader (0x%x) & partition table (0x8000) for app-only binary",
+                chip,
+                boot_offset,
+            )
             app_offset = 0x10000
             end_pos = min(target_flash_size, app_offset + len(raw))
             flash_buf[app_offset:end_pos] = raw[: end_pos - app_offset]
@@ -238,17 +244,16 @@ class QemuUserProbeAnalyzer:
                 chip_id=chip_id,
                 boot_ram_addr=boot_ram_addr,
                 app_entry=app_entry,
-                segments=primary.get("segments") or [],
                 app_raw=raw,
                 target_flash_size=target_flash_size,
             )
-            flash_buf[boot_offset : boot_offset + len(stub_bootloader)] = stub_bootloader
+            flash_buf[boot_offset: boot_offset + len(stub_bootloader)] = stub_bootloader
 
             part_table = self._build_esp_partition_table(
                 app_offset=app_offset,
                 app_size=max(0x100000, ((len(raw) + 0xFFFF) // 0x10000) * 0x10000),
             )
-            flash_buf[0x8000 : 0x8000 + len(part_table)] = part_table
+            flash_buf[0x8000: 0x8000 + len(part_table)] = part_table
         else:
             end_pos = min(target_flash_size, len(raw))
             flash_buf[0:end_pos] = raw[:end_pos]
@@ -270,36 +275,26 @@ class QemuUserProbeAnalyzer:
                 "-serial",
                 "mon:stdio",
             ]
-            timed_out = False
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=timeout_sec,
-                    check=False,
-                )
-                raw_out = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
-            except subprocess.TimeoutExpired as exc:
-                timed_out = True
-                out_s = (
-                    exc.stdout.decode("utf-8", errors="replace")
-                    if isinstance(exc.stdout, bytes)
-                    else (exc.stdout or "")
-                )
-                err_s = (
-                    exc.stderr.decode("utf-8", errors="replace")
-                    if isinstance(exc.stderr, bytes)
-                    else (exc.stderr or "")
-                )
-                raw_out = f"{out_s}\n{err_s}".strip()
+            ctx.logger.info(
+                "Launching %s -machine %s (probe window: %ss)...",
+                Path(qemu_path).name,
+                machine_name,
+                timeout_sec,
+            )
+
+            raw_out, timed_out = self._stream_qemu_uart(ctx, cmd, timeout_sec)
+
+            ctx.logger.info(
+                "QEMU probe finished (captured %d bytes of UART output, timed_out=%s)",
+                len(raw_out),
+                timed_out,
+            )
 
             booted = bool(raw_out) and (
-                "ESP-ROM:" in raw_out
-                or "rst:0x" in raw_out
-                or "boot:" in raw_out
-                or "app_main" in raw_out
+                    "ESP-ROM:" in raw_out
+                    or "rst:0x" in raw_out
+                    or "boot:" in raw_out
+                    or "app_main" in raw_out
             )
 
             result.emulation = {
@@ -315,7 +310,7 @@ class QemuUserProbeAnalyzer:
                 "probe_window_seconds": timeout_sec,
                 "timed_out_as_expected": timed_out,
                 "uart_output_excerpt": raw_out[:4096]
-                or "(No UART output emitted during boot window)",
+                                       or "(No UART output emitted during boot window)",
                 "esp_firmware": esp_meta,
             }
 
@@ -339,16 +334,85 @@ class QemuUserProbeAnalyzer:
         finally:
             flash_img.unlink(missing_ok=True)
 
+    def _stream_qemu_uart(
+            self,
+            ctx: AnalysisContext,
+            cmd: list[str],
+            timeout_sec: int,
+    ) -> tuple[str, bool]:
+        """Run QEMU with non-blocking stdout/stderr streaming into worker logs and hard process-group kill."""
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        assert proc.stdout is not None
+        fd = proc.stdout.fileno()
+        os.set_blocking(fd, False)
+
+        chunks: list[str] = []
+        line_buf = ""
+        logged_lines = 0
+        deadline = time.monotonic() + timeout_sec
+        timed_out = False
+
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    break
+
+                ready, _, _ = select.select([fd], [], [], min(0.25, remaining))
+                if ready:
+                    try:
+                        data = os.read(fd, 4096)
+                    except BlockingIOError:
+                        data = b""
+                    if not data:
+                        break
+                    text = data.decode("utf-8", errors="replace")
+                    chunks.append(text)
+                    line_buf += text
+                    while "\n" in line_buf:
+                        line, line_buf = line_buf.split("\n", 1)
+                        clean = line.strip("\r").strip()
+                        if clean and logged_lines < 40:
+                            ctx.logger.info("[qemu-uart] %s", clean[:200])
+                            logged_lines += 1
+                elif proc.poll() is not None:
+                    break
+        finally:
+            if proc.poll() is None:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+
+        if line_buf.strip() and logged_lines < 40:
+            ctx.logger.info("[qemu-uart] %s", line_buf.strip()[:200])
+
+        return "".join(chunks).strip(), timed_out
+
     def _build_esp_stub_bootloader(
-        self,
-        chip_id: int,
-        boot_ram_addr: int,
-        app_entry: int,
-        segments: list[dict[str, Any]],
-        app_raw: bytes,
-        target_flash_size: int,
+            self,
+            chip_id: int,
+            boot_ram_addr: int,
+            app_entry: int,
+            app_raw: bytes,
+            target_flash_size: int,
     ) -> bytes:
-        """Build a minimal 0xE9 2nd-stage ESP image that loads RAM segments and jumps to app_entry."""
+        """Build a ROM-valid 0xE9 2nd-stage ESP image that maps flash, loads RAM segments, and jumps to app_entry."""
         flash_size_code = {
             2 * 1024 * 1024: 1,
             4 * 1024 * 1024: 2,
@@ -356,14 +420,12 @@ class QemuUserProbeAnalyzer:
             16 * 1024 * 1024: 4,
         }.get(target_flash_size, 2)
 
-        # Build Xtensa machine code stub:
-        # 1. Copy each IRAM/DRAM/RTC segment from flash (0x10000 + offset) into its load_addr
-        # 2. Load app_entry into a0 and execute `jx a0`
-        literal_words: list[int] = []
-        code = bytearray()
-
-        # Walk app_raw segment headers directly so we know exact flash offsets
         ram_copies: list[tuple[int, int, int]] = []
+        mmu_entries: list[tuple[int, int]] = []
+
+        mmu_table_base = 0x600C5000 if chip_id == 0x0009 else 0x3FF61000
+        app_flash_base = 0x10000
+
         if len(app_raw) >= 24 and app_raw[0] == 0xE9:
             seg_count = app_raw[1]
             cursor = 24
@@ -373,94 +435,101 @@ class QemuUserProbeAnalyzer:
                 load_addr, seg_len = struct.unpack_from("<II", app_raw, cursor)
                 data_off = cursor + 8
                 cursor = data_off + seg_len
-                # Skip flash-mapped cache segments (0x3c000000 DROM, 0x42000000 IROM)
-                if load_addr < 0x3C000000 or (0x3FC00000 <= load_addr < 0x42000000) or load_addr >= 0x50000000:
+
+                if 0x3C000000 <= load_addr < 0x3E000000:
+                    start_page = (load_addr - 0x3C000000) // 0x10000
+                    end_page = (load_addr + seg_len - 0x3C000000) // 0x10000
+                    flash_page = (app_flash_base + data_off) // 0x10000
+                    for p in range(start_page, end_page + 1):
+                        mmu_entries.append((mmu_table_base + p * 4, flash_page + (p - start_page)))
+                elif 0x42000000 <= load_addr < 0x44000000:
+                    slot_offset = 256 if chip_id == 0x0009 else 64
+                    start_page = (load_addr - 0x42000000) // 0x10000
+                    end_page = (load_addr + seg_len - 0x42000000) // 0x10000
+                    flash_page = (app_flash_base + data_off) // 0x10000
+                    for p in range(start_page, end_page + 1):
+                        mmu_entries.append((mmu_table_base + (slot_offset + p) * 4, flash_page + (p - start_page)))
+                else:
                     ram_copies.append((load_addr, seg_len, data_off))
 
-        # Place literal pool right after code (aligned to 4 bytes).
-        # Reserve space: 3 words per RAM segment + 1 word for app_entry.
-        # Each copy loop uses 3 l32r instructions (9 bytes) + movi/add/loop/jump (~21 bytes) = 32 bytes.
-        stub_code_len = len(ram_copies) * 32 + 8
+        mmu_entries.insert(0, (mmu_table_base + 1 * 4, 1))
+
+        literal_words: list[int] = []
+        code = bytearray()
+
+        stub_code_len = len(mmu_entries) * 16 + len(ram_copies) * 32 + 8
         lit_base = boot_ram_addr + stub_code_len
 
         def _emit_l32r(reg: int, word_val: int) -> None:
             lit_addr = lit_base + len(literal_words) * 4
             literal_words.append(word_val)
             pc = boot_ram_addr + len(code)
-            # Xtensa l32r offset is relative to ((pc + 3) & ~3) + (imm16 << 2)
             base_pc = (pc + 3) & ~3
             diff = (lit_addr - base_pc) >> 2
             imm16 = diff & 0xFFFF
-            # l32r encoding (little-endian 24-bit): op0=1 (low nibble), t=reg (high nibble), imm16
             insn = (imm16 << 8) | ((reg & 0xF) << 4) | 0x1
             code.extend(insn.to_bytes(3, "little"))
 
-        # Enable cache mapping for SPI flash or copy directly via MMU-mapped DROM window (0x3c000000 + 0x10000)
+        def _pad_code_block(block_align: int) -> None:
+            if len(code) % 2 != 0:
+                code.append(0x00)
+            while len(code) % block_align != 0:
+                code.extend(b"\x3d\xf0")  # nop.n (2 bytes)
+
+        for mmu_addr, page_num in mmu_entries:
+            _emit_l32r(2, mmu_addr)  # a2 = MMU slot register (base address)
+            _emit_l32r(3, page_num)  # a3 = flash 64KB page index (value to store)
+            code.extend(b"\x2c\x03")  # s32i.n a3, a2, 0 (0x032c: op0=0xc, r=0, s=2, t=3)
+            _pad_code_block(16)
+
         for dst_addr, seg_len, flash_rel_off in ram_copies:
             word_count = (seg_len + 3) // 4
             if word_count == 0:
                 continue
             src_mapped = 0x3C010000 + flash_rel_off
-            _emit_l32r(2, src_mapped)   # a2 = src
-            _emit_l32r(3, dst_addr)     # a3 = dst
-            _emit_l32r(4, word_count)   # a4 = count
-            # loop body (12 bytes):
-            # l32i.n a5, a2, 0  (0x0258 -> 58 02)
-            # s32i.n a5, a3, 0  (0x0359 -> 59 03)
-            # addi.n a2, a2, 4  (0x422a -> 2a 42)
-            # addi.n a3, a3, 4  (0x433a -> 3a 43)
-            # addi.n a4, a4, -1 (0xf44a -> 4a f4)
-            # bnez.n a4, -12    (0x... -> 2 bytes)
+            _emit_l32r(2, src_mapped)
+            _emit_l32r(3, dst_addr)
+            _emit_l32r(4, word_count)
             code.extend(b"\x58\x02\x59\x03\x2a\x42\x3a\x43\x4a\xf4")
-            # bnez.n encoding: op0=0xc, r=0xd (bnez.n), s=4, imm6 = (-12 - 4) & 0x3f = 48 (0x30)
-            # low nibble of imm6 in bits 15..12, high 2 bits in bits 7..6
             imm6 = (-12 - 4) & 0x3F
             bnez_n = ((imm6 & 0xF) << 12) | (4 << 8) | (((imm6 >> 4) & 0x3) << 6) | 0x0C
             code.extend(bnez_n.to_bytes(2, "little"))
-            # Pad to 32-byte boundary for this copy block
-            while len(code) % 32 != 0:
-                code.extend(b"\xf0\x20\x00")  # nop (3 bytes) or nop.n (2 bytes: 0x3d, 0xf0)
-                if len(code) % 32 != 0:
-                    code.pop()
+            _pad_code_block(32)
 
-        # Final jump to app_entry: l32r a0, app_entry; jx a0
         _emit_l32r(0, app_entry)
-        # jx a0 encoding: 0x0000a0 (3 bytes: a0 00 00)
-        code.extend(b"\xa0\x00\x00")
-        while len(code) < stub_code_len:
-            code.extend(b"\x3d\xf0")  # nop.n
+        code.extend(b"\xa0\x00\x00\x3d\xf0")
         code = code[:stub_code_len]
 
         for w in literal_words:
             code.extend(struct.pack("<I", w))
 
-        # Pad payload so total image + 1-byte checksum is 16-byte aligned
+        while len(code) % 4 != 0:
+            code.append(0x00)
         seg_payload = bytes(code)
-        # 24-byte header + 8-byte seg header + len(seg_payload) + 1-byte checksum must be % 16 == 0
-        rem = (24 + 8 + len(seg_payload) + 1) % 16
-        if rem != 0:
-            seg_payload += b"\x00" * (16 - rem)
 
-        # Calculate ESP XOR checksum (seed 0xEF over segment data)
         chk = 0xEF
         for b in seg_payload:
             chk ^= b
 
-        # 24-byte ESP32-S3 image header (hash_appended = 1)
         hdr = bytearray(24)
         hdr[0] = 0xE9
-        hdr[1] = 1  # segment_count
-        hdr[2] = 2  # DIO
-        hdr[3] = (flash_size_code << 4) | 0x0F  # flash size + 80MHz
+        hdr[1] = 1
+        hdr[2] = 2
+        hdr[3] = (flash_size_code << 4) | 0x0F
         struct.pack_into("<I", hdr, 4, boot_ram_addr)
-        hdr[8] = 0xEE  # wp_pin
+        hdr[8] = 0xEE
         struct.pack_into("<H", hdr, 12, chip_id)
-        hdr[23] = 1  # sha256_appended = True
+        hdr[23] = 1
 
         seg_hdr = struct.pack("<II", boot_ram_addr, len(seg_payload))
-        image_body = bytes(hdr) + seg_hdr + seg_payload + bytes([chk])
+        image_body = bytearray(bytes(hdr) + seg_hdr + seg_payload)
+
+        while (len(image_body) + 1) % 16 != 0:
+            image_body.append(0x00)
+        image_body.append(chk)
+
         sha256_digest = hashlib.sha256(image_body).digest()
-        return image_body + sha256_digest
+        return bytes(image_body) + sha256_digest
 
     def _build_esp_partition_table(self, app_offset: int, app_size: int) -> bytes:
         """Build a valid ESP-IDF binary partition table with MD5 checksum."""
@@ -473,25 +542,23 @@ class QemuUserProbeAnalyzer:
             rec[3] = subtype
             struct.pack_into("<II", rec, 4, offset, size)
             name_b = name.encode("ascii")[:15]
-            rec[12 : 12 + len(name_b)] = name_b
+            rec[12: 12 + len(name_b)] = name_b
             entries.extend(rec)
 
         _add_entry("nvs", 0x01, 0x02, 0x9000, 0x6000)
         _add_entry("phy_init", 0x01, 0x01, 0xF000, 0x1000)
         _add_entry("factory", 0x00, 0x00, app_offset, app_size)
 
-        # Append MD5 checksum record (magic 0xEBEB followed by 14 zero bytes + 16-byte MD5)
         md5_rec = bytearray(32)
         md5_rec[0:2] = b"\xEB\xEB"
         md5_rec[16:32] = hashlib.md5(entries).digest()
         entries.extend(md5_rec)
 
-        # Pad table to 0xC00 bytes with 0xFF
         entries.extend(b"\xFF" * (0xC00 - len(entries)))
         return bytes(entries)
 
     def _select_probe_target(
-        self, ctx: AnalysisContext, elf_binaries: list[ElfBinaryInfo]
+            self, ctx: AnalysisContext, elf_binaries: list[ElfBinaryInfo]
     ) -> tuple[ElfBinaryInfo, Path, Path, list[str]] | None:
         elf_by_rel = {e.relative_path: e for e in elf_binaries}
 
