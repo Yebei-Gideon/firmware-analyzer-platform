@@ -210,4 +210,5 @@ docker/.env
 docker/.env.*
 docker/compose.yml
 !docker/.env.example
-/*.bin
+*.bin
+/test_work
