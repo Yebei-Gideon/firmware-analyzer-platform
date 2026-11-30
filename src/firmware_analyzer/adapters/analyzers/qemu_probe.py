@@ -3,158 +3,189 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Any
-
-import lief
 
 from firmware_analyzer.application.context import AnalysisContext
 from firmware_analyzer.common.subprocess_runner import run_command
 from firmware_analyzer.domain.models import (
     AnalysisResult,
+    ElfBinaryInfo,
     Finding,
     FindingCategory,
     Severity,
 )
 
-# Map LIEF machine_type + endianness to Debian qemu-user-static binary names
+# Map (architecture, endianness) from ElfHardeningAnalyzer to qemu-*-static binary names
 QEMU_ARCH_MAP: dict[tuple[str, str], str] = {
-    ("MIPS", "big"): "qemu-mips-static",
-    ("MIPS", "little"): "qemu-mipsel-static",
-    ("ARM", "little"): "qemu-arm-static",
-    ("ARM", "big"): "qemu-armeb-static",
-    ("AARCH64", "little"): "qemu-aarch64-static",
-    ("AARCH64", "big"): "qemu-aarch64_be-static",
-    ("PPC", "big"): "qemu-ppc-static",
-    ("PPC64", "big"): "qemu-ppc64-static",
-    ("PPC64", "little"): "qemu-ppc64le-static",
-    ("RISCV", "little"): "qemu-riscv64-static",
-    ("X86_64", "little"): "qemu-x86_64-static",
-    ("I386", "little"): "qemu-i386-static",
+    ("ARM (32-bit)", "little"): "qemu-arm-static",
+    ("ARM (32-bit)", "big"): "qemu-armeb-static",
+    ("AArch64 (ARM64)", "little"): "qemu-aarch64-static",
+    ("AArch64 (ARM64)", "big"): "qemu-aarch64_be-static",
+    ("MIPS (32-bit)", "little"): "qemu-mipsel-static",
+    ("MIPS (32-bit)", "big"): "qemu-mips-static",
+    ("MIPS (64-bit)", "little"): "qemu-mips64el-static",
+    ("MIPS (64-bit)", "big"): "qemu-mips64-static",
+    ("x86", "little"): "qemu-i386-static",
+    ("x86-64", "little"): "qemu-x86_64-static",
+    ("PowerPC (32-bit)", "big"): "qemu-ppc-static",
+    ("PowerPC (64-bit)", "big"): "qemu-ppc64-static",
+    ("PowerPC (64-bit)", "little"): "qemu-ppc64le-static",
+    ("RISC-V", "little"): "qemu-riscv64-static",
 }
 
-PROBE_CANDIDATES = (
-    "bin/busybox",
-    "usr/bin/busybox",
-    "bin/sh",
-    "usr/sbin/dropbear",
-    "usr/bin/openssl",
-)
+# Candidate probe binaries ordered by safety and reliability
+PROBE_TARGETS: list[tuple[str, list[str]]] = [
+    ("busybox", ["--help"]),
+    ("sh", ["--help"]),
+    ("dropbear", ["-h"]),
+    ("openssl", ["version"]),
+]
 
 
 class QemuUserProbeAnalyzer:
-    name = "qemu_user_probe"
+    name = "qemu_emulation"
     weight = 10
 
     def is_enabled(self, ctx: AnalysisContext) -> bool:
         return ctx.config.analyzers.qemu_emulation
 
     def run(self, ctx: AnalysisContext, result: AnalysisResult) -> None:
-        if not ctx.extracted_dir.exists():
+        if not ctx.extracted_dir.exists() or not result.elf_binaries:
+            result.emulation = {
+                "attempted": False,
+                "reason": "No ELF binaries available for QEMU user-mode emulation",
+            }
             return
 
-        target_info = self._find_probe_target(ctx.extracted_dir)
-        if target_info is None:
+        selected = self._select_probe_target(ctx, result.elf_binaries)
+        if selected is None:
             result.emulation = {
                 "attempted": False,
                 "reason": "No recognizable rootfs probe binary (busybox/sh/dropbear/openssl) found",
             }
             return
 
-        rootfs_dir, bin_path, arch, endianness, bits = target_info
-        qemu_bin = self._resolve_qemu_binary(arch, endianness, bits)
-        if not qemu_bin or not shutil.which(qemu_bin):
+        elf_info, target_path, rootfs_dir, probe_args = selected
+        qemu_bin_name = self._resolve_qemu_binary(elf_info)
+        if not qemu_bin_name:
             result.emulation = {
                 "attempted": False,
-                "target_binary": str(bin_path.relative_to(ctx.extracted_dir)),
-                "architecture": f"{arch} ({endianness}, {bits}-bit)",
-                "reason": f"No matching QEMU user-mode emulator available for {arch}/{endianness}",
+                "reason": f"Unsupported ELF architecture for QEMU user-mode: {elf_info.architecture} ({elf_info.endianness})",
+                "target_binary": elf_info.relative_path,
             }
             return
 
-        probe_arg = "version" if bin_path.name == "openssl" else "--help"
-        cmd = [
-            qemu_bin,
-            "-L",
-            str(rootfs_dir),
-            str(bin_path),
-            probe_arg,
-        ]
-
-        timeout = ctx.config.analyzers.qemu_timeout_seconds
-        rel_target = str(bin_path.relative_to(ctx.extracted_dir))
-        rel_rootfs = str(rootfs_dir.relative_to(ctx.extracted_dir))
-
-        try:
-            cmd_res = run_command(cmd, timeout=timeout, max_output_bytes=65536)
-            combined_out = (cmd_res.stdout or cmd_res.stderr).strip()
-            first_lines = "\n".join(combined_out.splitlines()[:12])
-
-            # BusyBox / Dropbear often exit 0 or 1 on --help when execution succeeds
-            succeeded = cmd_res.returncode in {0, 1} and bool(first_lines)
+        qemu_host_path = shutil.which(qemu_bin_name) or shutil.which(
+            qemu_bin_name.removesuffix("-static")
+        )
+        if not qemu_host_path:
             result.emulation = {
-                "attempted": True,
-                "succeeded": succeeded,
-                "emulator": qemu_bin,
-                "rootfs": rel_rootfs,
-                "target_binary": rel_target,
-                "architecture": f"{arch} ({endianness}, {bits}-bit)",
-                "returncode": cmd_res.returncode,
-                "output_excerpt": first_lines,
+                "attempted": False,
+                "reason": f"QEMU emulator '{qemu_bin_name}' not installed on worker",
+                "target_binary": elf_info.relative_path,
             }
+            return
 
-            if succeeded:
-                result.findings.append(
-                    Finding(
-                        id="EMU-001",
-                        title=f"QEMU User-Mode Execution Verified ({qemu_bin})",
-                        category=FindingCategory.EMULATION,
-                        severity=Severity.INFO,
-                        description=(
-                            f"Successfully executed '{rel_target}' under {qemu_bin} "
-                            f"with target rootfs '{rel_rootfs}'."
-                        ),
-                        file_path=rel_target,
-                        evidence=first_lines[:300],
-                    )
+        rel_target_in_rootfs = "/" + str(target_path.relative_to(rootfs_dir)).replace("\\", "/")
+        cmd = [qemu_host_path, "-L", str(rootfs_dir), str(target_path), *probe_args]
+
+        proc = run_command(cmd, timeout=ctx.config.analyzers.qemu_timeout_seconds)
+        combined_output = f"{proc.stdout}\n{proc.stderr}".strip()
+        output_excerpt = combined_output[:600]
+
+        is_busybox_usage = (
+                target_path.name == "busybox"
+                and (
+                        "BusyBox v" in combined_output
+                        or "Currently defined functions:" in combined_output
+                        or "Usage: busybox" in combined_output
                 )
-        except Exception as exc:
-            ctx.logger.debug("Best-effort QEMU probe failed for %s: %s", rel_target, exc)
-            result.emulation = {
-                "attempted": True,
-                "succeeded": False,
-                "emulator": qemu_bin,
-                "target_binary": rel_target,
-                "error": str(exc),
-            }
+        )
+        succeeded = proc.returncode == 0 or is_busybox_usage
 
-    def _find_probe_target(
-            self, extracted_dir: Path
-    ) -> tuple[Path, Path, str, str, int] | None:
-        lief.logging.set_level(lief.logging.LEVEL.ERROR)
+        result.emulation = {
+            "attempted": True,
+            "succeeded": succeeded,
+            "emulator": Path(qemu_host_path).name,
+            "rootfs": str(rootfs_dir.relative_to(ctx.extracted_dir)),
+            "target_binary": elf_info.relative_path,
+            "rootfs_exec_path": rel_target_in_rootfs,
+            "args": probe_args,
+            "architecture": f"{elf_info.architecture} ({elf_info.endianness}, {elf_info.bits}-bit)",
+            "returncode": proc.returncode,
+            "output_excerpt": output_excerpt,
+        }
 
-        for candidate_rel in PROBE_CANDIDATES:
-            for match in sorted(extracted_dir.rglob(candidate_rel)):
-                if not match.is_file() or match.is_symlink():
+        if succeeded:
+            result.findings.append(
+                Finding(
+                    id="QEMU-PROBE-0001",
+                    title="QEMU User-Mode Firmware Execution Verified",
+                    category=FindingCategory.EMULATION,
+                    severity=Severity.INFO,
+                    description=(
+                        f"Successfully executed '{elf_info.relative_path}' under "
+                        f"{Path(qemu_host_path).name} against extracted rootfs."
+                    ),
+                    file_path=elf_info.relative_path,
+                    evidence=output_excerpt[:300] or None,
+                )
+            )
+
+    def _select_probe_target(
+            self, ctx: AnalysisContext, elf_binaries: list[ElfBinaryInfo]
+    ) -> tuple[ElfBinaryInfo, Path, Path, list[str]] | None:
+        elf_by_rel = {e.relative_path: e for e in elf_binaries}
+
+        for target_name, args in PROBE_TARGETS:
+            for elf in elf_binaries:
+                rel = elf.relative_path.replace("\\", "/")
+                if Path(rel).name != target_name:
                     continue
-                parsed = lief.ELF.parse(str(match))
-                if parsed is None:
+                full_path = ctx.extracted_dir / elf.relative_path
+                if not full_path.is_file() or full_path.is_symlink():
                     continue
-
-                # Infer rootfs directory by stripping the candidate suffix
-                depth = len(Path(candidate_rel).parts)
-                rootfs_dir = match.parents[depth - 1]
-                header = parsed.header
-                arch = header.machine_type.name
-                bits = 64 if header.identity_class == lief.ELF.Header.CLASS.ELF64 else 32
-                is_lsb = header.identity_data == 1 or "LSB" in str(header.identity_data)
-                endianness = "little" if is_lsb else "big"
-                return rootfs_dir, match, arch, endianness, bits
+                rootfs_dir = self._infer_rootfs_dir(ctx.extracted_dir, full_path)
+                return elf_by_rel[elf.relative_path], full_path, rootfs_dir, args
 
         return None
 
-    def _resolve_qemu_binary(self, arch: str, endianness: str, bits: int) -> str | None:
-        if arch == "RISCV" and bits == 32:
-            return "qemu-riscv32-static"
-        if arch == "MIPS" and bits == 64:
-            return "qemu-mips64-static" if endianness == "big" else "qemu-mips64el-static"
-        return QEMU_ARCH_MAP.get((arch, endianness))
+    def _infer_rootfs_dir(self, extracted_root: Path, binary_path: Path) -> Path:
+        """Walk ancestors of binary_path up to extracted_root to locate the rootfs directory."""
+        standard_dirs = {"bin", "sbin", "usr", "etc", "lib"}
+        for parent in binary_path.parents:
+            if parent == extracted_root or extracted_root in parent.parents:
+                if any((parent / d).is_dir() for d in standard_dirs):
+                    return parent
+            if parent == extracted_root:
+                break
+        return extracted_root
+
+    def _resolve_qemu_binary(self, elf: ElfBinaryInfo) -> str | None:
+        arch = elf.architecture
+        endian = elf.endianness.lower()
+
+        if "AArch64" in arch or "ARM64" in arch:
+            key = ("AArch64 (ARM64)", endian)
+        elif "ARM" in arch:
+            key = ("ARM (32-bit)", endian)
+        elif "MIPS" in arch and elf.bits == 64:
+            key = ("MIPS (64-bit)", endian)
+        elif "MIPS" in arch:
+            key = ("MIPS (32-bit)", endian)
+        elif "x86-64" in arch or "x86_64" in arch:
+            key = ("x86-64", endian)
+        elif "x86" in arch or "80386" in arch:
+            key = ("x86", endian)
+        elif "PowerPC" in arch and elf.bits == 64:
+            key = ("PowerPC (64-bit)", endian)
+        elif "PowerPC" in arch:
+            key = ("PowerPC (32-bit)", endian)
+        elif "RISC-V" in arch:
+            key = ("RISC-V", endian)
+        else:
+            return None
+
+        return QEMU_ARCH_MAP.get(key)
+
+
+QemuProbeAnalyzer = QemuUserProbeAnalyzer
