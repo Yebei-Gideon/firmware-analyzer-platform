@@ -1,121 +1,174 @@
-import hashlib
+# src/firmware_analyzer/application/engine.py
+from __future__ import annotations
+
 import json
-import math
-import subprocess
-from collections import Counter
+import logging
+import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 import magic
 
-from firmware_analyzer.adapters.storage.s3_artifact_store import S3ArtifactStore
-from firmware_analyzer.common.config import get_settings
+from firmware_analyzer.application.context import AnalysisContext
+from firmware_analyzer.application.interfaces import AnalyzerStep
+from firmware_analyzer.common.hashing import compute_file_hashes, compute_shannon_entropy
+from firmware_analyzer.domain.models import (
+    AnalysisResult,
+    ArtifactEntry,
+    ArtifactManifest,
+    InputMetadata,
+    RunStatus,
+)
 
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
+class FirmwareAnalysisEngine:
+    def __init__(self, steps: list[AnalyzerStep]) -> None:
+        self.steps = steps
 
+    def execute(self, ctx: AnalysisContext) -> AnalysisResult:
+        start_mono = time.monotonic()
+        ctx.init_workspace()
 
-def _shannon_entropy(data: bytes) -> float:
-    if not data:
-        return 0.0
-    counts = Counter(data)
-    length = len(data)
-    return -sum((c / length) * math.log2(c / length) for c in counts.values())
+        # Attach per-run file log handler
+        run_log_path = ctx.logs_dir / "run.log"
+        file_handler = logging.FileHandler(run_log_path, encoding="utf-8")
+        file_handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+        )
+        ctx.logger.addHandler(file_handler)
 
+        result = AnalysisResult(run_id=ctx.run_id, status=RunStatus.RUNNING)
+        ctx.record_progress(
+            step="init",
+            status="started",
+            progress_pct=5,
+            message="Initializing analysis workspace",
+            run_status=RunStatus.RUNNING,
+        )
 
-def run_analysis_pipeline(run_id: str) -> dict[str, Any]:
-    settings = get_settings()
-    run_dir = Path(settings.fa_runs_dir) / run_id
-    input_bin = run_dir / "inputs" / "firmware.bin"
-    extracted_dir = run_dir / "extracted"
-    artifacts_dir = run_dir / "artifacts"
-    extracted_dir.mkdir(parents=True, exist_ok=True)
-    artifacts_dir.mkdir(parents=True, exist_ok=True)
-
-    run_meta_path = run_dir / "run.json"
-    _update_status(run_meta_path, run_id, "RUNNING")
-
-    try:
-        raw_sample = input_bin.read_bytes()[:262144]
-        mime_type = magic.from_file(str(input_bin), mime=True)
-        entropy = round(_shannon_entropy(raw_sample), 4)
-
-        # Extract using unsquashfs if SquashFS, otherwise fallback to 7z
-        if "squashfs" in magic.from_file(str(input_bin)).lower():
-            subprocess.run(
-                ["unsquashfs", "-f", "-d", str(extracted_dir / "rootfs"), str(input_bin)],
-                check=True,
-                timeout=60,
-            )
-        else:
-            subprocess.run(
-                ["7z", "x", "-y", f"-o{extracted_dir}", str(input_bin)],
-                check=False,
-                timeout=60,
+        try:
+            result.input = self._inspect_input(ctx)
+            ctx.record_progress(
+                step="triage",
+                status="completed",
+                progress_pct=15,
+                message=f"Identified {result.input.mime_type} (entropy={result.input.shannon_entropy})",
             )
 
-        extracted_files = [
-            str(p.relative_to(extracted_dir)) for p in extracted_dir.rglob("*") if p.is_file()
+            enabled_steps = [s for s in self.steps if s.is_enabled(ctx)]
+            total_weight = sum(s.weight for s in enabled_steps) or 1
+            completed_weight = 0
+
+            for step in enabled_steps:
+                pct = 15 + int((completed_weight / total_weight) * 75)
+                ctx.record_progress(step=step.name, status="running", progress_pct=pct)
+                try:
+                    step.run(ctx, result)
+                    completed_weight += step.weight
+                    ctx.record_progress(
+                        step=step.name,
+                        status="completed",
+                        progress_pct=15 + int((completed_weight / total_weight) * 75),
+                    )
+                except Exception as step_exc:
+                    ctx.logger.exception("Step '%s' failed: %s", step.name, step_exc)
+                    result.step_errors[step.name] = str(step_exc)
+                    completed_weight += step.weight
+
+            result.status = RunStatus.SUCCEEDED
+            result.completed_at = datetime.now(timezone.utc)
+            result.duration_seconds = round(time.monotonic() - start_mono, 3)
+            self._finalize_and_upload(ctx, result, run_log_path)
+            ctx.record_progress(
+                step="finalize",
+                status="completed",
+                progress_pct=100,
+                message="Analysis completed",
+                run_status=RunStatus.SUCCEEDED,
+            )
+            return result
+
+        except Exception as fatal_exc:
+            ctx.logger.exception("Fatal pipeline failure for run %s", ctx.run_id)
+            result.status = RunStatus.FAILED
+            result.completed_at = datetime.now(timezone.utc)
+            result.duration_seconds = round(time.monotonic() - start_mono, 3)
+            self._write_failure_artifacts(ctx, fatal_exc)
+            self._finalize_and_upload(ctx, result, run_log_path)
+            ctx.record_progress(
+                step="finalize",
+                status="failed",
+                progress_pct=100,
+                message=str(fatal_exc),
+                run_status=RunStatus.FAILED,
+                error=str(fatal_exc),
+            )
+            return result
+
+        finally:
+            ctx.logger.removeHandler(file_handler)
+            file_handler.close()
+
+    def _inspect_input(self, ctx: AnalysisContext) -> InputMetadata:
+        sha256, md5 = compute_file_hashes(ctx.input_file)
+        entropy = compute_shannon_entropy(ctx.input_file)
+        mime_type = magic.from_file(str(ctx.input_file), mime=True)
+        desc = magic.from_file(str(ctx.input_file))
+        return InputMetadata(
+            filename=ctx.input_file.name,
+            size_bytes=ctx.input_file.stat().st_size,
+            sha256=sha256,
+            md5=md5,
+            mime_type=mime_type,
+            file_description=desc,
+            shannon_entropy=entropy,
+            likely_encrypted=entropy >= ctx.config.extraction.high_entropy_threshold,
+        )
+
+    def _write_failure_artifacts(self, ctx: AnalysisContext, exc: Exception) -> None:
+        err_dir = ctx.artifacts_dir / "errors"
+        err_dir.mkdir(parents=True, exist_ok=True)
+        (err_dir / "error.json").write_text(
+            json.dumps({"error_type": type(exc).__name__, "message": str(exc)}, indent=2)
+        )
+        (err_dir / "traceback.txt").write_text(traceback.format_exc())
+
+    def _finalize_and_upload(
+            self, ctx: AnalysisContext, result: AnalysisResult, run_log_path: Path
+    ) -> None:
+        result_path = ctx.artifacts_dir / "result.json"
+        result_path.write_text(result.model_dump_json(indent=2))
+
+        manifest = ArtifactManifest(run_id=ctx.run_id)
+        candidates: list[tuple[str, Path, str]] = [
+            ("result.json", result_path, "application/json"),
+            ("logs/run.log", run_log_path, "text/plain"),
         ]
+        for extra in ctx.artifacts_dir.rglob("*"):
+            if extra.is_file() and extra.name not in {"result.json", "manifest.json"}:
+                rel = str(extra.relative_to(ctx.artifacts_dir))
+                ctype = "application/json" if extra.suffix == ".json" else "text/plain"
+                candidates.append((rel, extra, ctype))
 
-        result: dict[str, Any] = {
-            "run_id": run_id,
-            "status": "SUCCEEDED",
-            "environment": settings.fa_env,
-            "completed_at": datetime.now(timezone.utc).isoformat(),
-            "input": {
-                "size_bytes": input_bin.stat().st_size,
-                "sha256": _sha256(input_bin),
-                "mime_type": mime_type,
-                "shannon_entropy": entropy,
-            },
-            "extraction": {
-                "extracted_file_count": len(extracted_files),
-                "files": sorted(extracted_files)[:100],
-            },
-        }
+        for name, local_path, ctype in candidates:
+            if not local_path.exists():
+                continue
+            sha256, _ = compute_file_hashes(local_path)
+            s3_key = f"runs/{ctx.run_id}/{name}"
+            manifest.artifacts[name] = ArtifactEntry(
+                name=name,
+                s3_key=s3_key,
+                size_bytes=local_path.stat().st_size,
+                sha256=sha256,
+                content_type=ctype,
+            )
+            if ctx.artifact_store is not None:
+                ctx.artifact_store.upload_file(local_path, s3_key, ctype)
 
-        result_file = artifacts_dir / "result.json"
-        result_file.write_text(json.dumps(result, indent=2))
-
-        store = S3ArtifactStore(settings)
-        s3_key = f"runs/{run_id}/result.json"
-        store.upload_file(result_file, s3_key)
-
-        manifest = {
-            "run_id": run_id,
-            "artifacts": {
-                "result.json": {
-                    "s3_key": s3_key,
-                    "sha256": _sha256(result_file),
-                    "size_bytes": result_file.stat().st_size,
-                }
-            },
-        }
-        manifest_file = artifacts_dir / "manifest.json"
-        manifest_file.write_text(json.dumps(manifest, indent=2))
-        store.upload_file(manifest_file, f"runs/{run_id}/manifest.json")
-
-        _update_status(run_meta_path, run_id, "SUCCEEDED")
-        return result
-
-    except Exception as exc:
-        _update_status(run_meta_path, run_id, "FAILED", error=str(exc))
-        raise
-
-
-def _update_status(meta_path: Path, run_id: str, status: str, error: str | None = None) -> None:
-    payload: dict[str, Any] = {
-        "run_id": run_id,
-        "status": status,
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
-    if error:
-        payload["error"] = error
-    meta_path.write_text(json.dumps(payload, indent=2))
+        manifest_path = ctx.artifacts_dir / "manifest.json"
+        manifest_path.write_text(manifest.model_dump_json(indent=2))
+        if ctx.artifact_store is not None:
+            ctx.artifact_store.upload_file(
+                manifest_path, f"runs/{ctx.run_id}/manifest.json", "application/json"
+            )

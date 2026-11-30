@@ -1,1 +1,54 @@
 # src/firmware_analyzer/rules/strings_rules.yml
+rules:
+  - id: SEC-001
+    title: Hardcoded Private Key (PEM Header)
+    category: SECRET
+    severity: CRITICAL
+    pattern: "-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"
+    redact: true
+    description: Private cryptographic key material embedded inside firmware image.
+    remediation: Remove private keys from firmware builds and provision unique keys per device at manufacturing.
+
+  - id: SEC-002
+    title: Password Hash in Shadow or Config File
+    category: SECRET
+    severity: HIGH
+    pattern: "(?:root|admin|user):\\$(?:1|5|6|y|2[aby])\\$[A-Za-z0-9./]{8,}\\$[A-Za-z0-9./]{16,}"
+    redact: true
+    description: Cryptographic password hash discovered in filesystem configuration.
+    remediation: Disable default local accounts or enforce per-device randomized credentials on first boot.
+
+  - id: SEC-003
+    title: AWS Access Key ID
+    category: SECRET
+    severity: HIGH
+    pattern: "(?<![A-Z0-9])AKIA[0-9A-Z]{16}(?![A-Z0-9])"
+    redact: true
+    description: Hardcoded AWS IAM Access Key ID detected.
+    remediation: Revoke the exposed key immediately and use short-lived IoT device certificates.
+
+  - id: SEC-004
+    title: Hardcoded Password or Secret Assignment
+    category: SECRET
+    severity: MEDIUM
+    pattern: "(?i)(?:password|passwd|api_key|secret_key|auth_token)\\s*[:=]\\s*['\"][^'\"\\s]{6,64}['\"]"
+    redact: true
+    description: Potential hardcoded credential or API token assignment found in text/binary strings.
+    remediation: Move credentials to secure hardware storage or runtime provisioning.
+
+  - id: CFG-001
+    title: Insecure Telnet Daemon Reference
+    category: CONFIGURATION
+    severity: MEDIUM
+    pattern: "(?:/usr/sbin/telnetd|/bin/telnetd|\\btelnetd\\b)"
+    redact: false
+    description: Reference to unencrypted Telnet service binary or startup command.
+    remediation: Disable telnetd in production firmware builds and use SSH (Dropbear/OpenSSH) instead.
+
+  - id: NET-001
+    title: Hardcoded External HTTP/HTTPS Endpoint
+    category: GENERAL
+    severity: INFO
+    pattern: "https?://[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(?:/[\\w./?%&=-]*)?"
+    redact: false
+    description: Embedded backend API, telemetry, or OTA update URL discovered.

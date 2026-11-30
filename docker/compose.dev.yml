@@ -7,7 +7,7 @@ x-dev-app: &dev-app
     target: dev
   image: firmware-analyzer:dev
   env_file:
-    - ../.env.dev
+    - .env.dev
   environment:
     FA_ENV: development
     FA_LOG_LEVEL: DEBUG
@@ -75,7 +75,7 @@ services:
   redis:
     image: redis:8.12.0-alpine3.23
     container_name: fa-dev-redis
-    command: ["redis-server", "--appendonly", "yes"]
+    command: [ "redis-server", "--appendonly", "yes" ]
     ports:
       - "6379:6379"
     volumes:
@@ -83,17 +83,28 @@ services:
     networks:
       - fa_dev_backend
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: [ "CMD", "redis-cli", "ping" ]
       interval: 10s
       timeout: 3s
       retries: 5
     restart: unless-stopped
 
+  redisinsight:
+    image: redis/redisinsight:latest
+    container_name: fa-dev-redisinsight
+    ports:
+      - "5540:5540"
+    networks:
+      - fa_dev_backend
+    depends_on:
+      redis:
+        condition: service_healthy
+
   rustfs:
     image: rustfs/rustfs:1.0.7
     container_name: fa-dev-rustfs
     env_file:
-      - ../.env.dev
+      - .env.dev
     environment:
       RUSTFS_VOLUMES: /data
       RUSTFS_ADDRESS: 0.0.0.0:9000
@@ -111,7 +122,7 @@ services:
       - fa_dev_frontend
       - fa_dev_backend
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1"]
+      test: [ "CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -121,7 +132,7 @@ services:
     image: amazon/aws-cli:2.42.7
     container_name: fa-dev-rustfs-init
     env_file:
-      - ../.env.dev
+      - .env.dev
     depends_on:
       rustfs:
         condition: service_healthy

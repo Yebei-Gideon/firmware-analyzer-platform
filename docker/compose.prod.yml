@@ -7,7 +7,7 @@ x-prod-app: &prod-app
     target: runtime
   image: firmware-analyzer:prod
   env_file:
-    - ../.env.prod
+    - .env.prod
   environment:
     FA_ENV: production
     FA_LOG_LEVEL: INFO
@@ -108,7 +108,7 @@ services:
     image: rustfs/rustfs:1.0.7
     container_name: fa-prod-rustfs
     env_file:
-      - ../.env.prod
+      - .env.prod
     environment:
       RUSTFS_VOLUMES: /data
       RUSTFS_ADDRESS: 0.0.0.0:9000
@@ -136,7 +136,7 @@ services:
     image: amazon/aws-cli:2.42.7
     container_name: fa-prod-rustfs-init
     env_file:
-      - ../.env.prod
+      - .env.prod
     depends_on:
       rustfs:
         condition: service_healthy

@@ -71,7 +71,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN groupadd --gid 10001 analyzer && \
     useradd --uid 10001 --gid analyzer --shell /bin/bash --create-home analyzer && \
-    mkdir -p /work/runs /app && \
+    mkdir -p /work/runs /app/src /app/configs /app/tests && \
     chown -R analyzer:analyzer /work /app
 
 COPY --from=builder /opt/venv /opt/venv
