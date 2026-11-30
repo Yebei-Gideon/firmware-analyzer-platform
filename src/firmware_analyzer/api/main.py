@@ -6,6 +6,7 @@ import mimetypes
 import shutil
 import tarfile
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,8 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from redis import Redis
 from rq import Queue
+from rq.command import send_stop_job_command
+from rq.job import Job
 from rq.registry import FailedJobRegistry, StartedJobRegistry
 
 from firmware_analyzer.adapters.storage.s3_artifact_store import S3ArtifactStore
@@ -32,6 +35,49 @@ DEFAULTS_CONFIG_PATH = Path("/app/configs/defaults.yml")
 
 class ConfigUpdatePayload(BaseModel):
     yaml_content: str
+
+
+def _resolve_display_filename(run_dir: Path, meta: dict[str, Any]) -> str:
+    """Return the real uploaded filename, avoiding generic 'firmware.bin' fallbacks."""
+    stored_name = (meta.get("filename") or "").strip()
+    if stored_name and stored_name != "firmware.bin":
+        return stored_name
+
+    result_file = run_dir / "artifacts" / "result.json"
+    if result_file.is_file():
+        try:
+            res_data = json.loads(result_file.read_text(encoding="utf-8", errors="replace"))
+            res_name = ((res_data.get("input") or {}).get("filename") or "").strip()
+            if res_name and res_name != "firmware.bin":
+                return res_name
+        except Exception:
+            pass
+
+    inputs_dir = run_dir / "inputs"
+    if inputs_dir.is_dir():
+        for f in sorted(inputs_dir.iterdir()):
+            if f.is_file() and f.name != "firmware.bin":
+                return f.name
+
+    return stored_name or "firmware.bin"
+
+
+def _stop_rq_job_for_run(settings: Any, run_id: str, meta: dict[str, Any]) -> bool:
+    """Cancel a queued job or send a stop command to an executing RQ worker job."""
+    job_id = meta.get("job_id") or f"fa-run-{run_id}"
+    try:
+        conn = Redis.from_url(settings.redis_url)
+        job = Job.fetch(job_id, connection=conn)
+        status = job.get_status(refresh=True)
+        if status == "queued":
+            job.cancel()
+            return True
+        if status == "started":
+            send_stop_job_command(conn, job_id)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 @app.get("/healthz")
@@ -108,7 +154,7 @@ def update_defaults_config(payload: ConfigUpdatePayload) -> dict[str, Any]:
 
 
 @app.get("/v1/analyses")
-def list_analyses(limit: int = 25) -> list[dict[str, Any]]:
+def list_analyses(limit: int = 50) -> list[dict[str, Any]]:
     settings = get_settings()
     runs_root = Path(settings.fa_runs_dir)
     if not runs_root.exists():
@@ -116,15 +162,15 @@ def list_analyses(limit: int = 25) -> list[dict[str, Any]]:
 
     records: list[dict[str, Any]] = []
     for run_dir in sorted(runs_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not run_dir.is_dir():
+            continue
         meta_file = run_dir / "run.json"
         if not meta_file.is_file():
             continue
         try:
-            data = json.loads(meta_file.read_text())
-            result_file = run_dir / "artifacts" / "result.json"
-            if result_file.is_file():
-                res_data = json.loads(result_file.read_text())
-                data["filename"] = (res_data.get("input") or {}).get("filename", "firmware.bin")
+            data = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+            data["filename"] = _resolve_display_filename(run_dir, data)
+            data["disk_bytes"] = directory_size_bytes(run_dir)
             records.append(data)
             if len(records) >= limit:
                 break
@@ -144,21 +190,25 @@ async def create_analysis(firmware: UploadFile = File(...)) -> dict[str, str]:
     dest = run_dir / "inputs" / "firmware.bin"
     dest.write_bytes(await firmware.read())
 
+    job_id = f"fa-run-{run_id}"
     (run_dir / "run.json").write_text(
         json.dumps(
             {
                 "run_id": run_id,
+                "job_id": job_id,
                 "filename": original_name,
                 "status": "QUEUED",
                 "progress_pct": 0,
                 "events": [],
-            }
-        )
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
     )
 
     timeout = getattr(settings, "fa_job_timeout_seconds", 900)
     q = Queue(settings.fa_queue_name, connection=Redis.from_url(settings.redis_url))
-    q.enqueue(process_run, run_id, job_timeout=timeout)
+    q.enqueue(process_run, run_id, job_id=job_id, job_timeout=timeout)
 
     return {
         "run_id": run_id,
@@ -167,23 +217,135 @@ async def create_analysis(firmware: UploadFile = File(...)) -> dict[str, str]:
     }
 
 
-@app.delete("/v1/analyses/{run_id}")
-def delete_analysis(run_id: str) -> dict[str, bool]:
+@app.post("/v1/analyses/{run_id}/cancel")
+def cancel_analysis(run_id: str) -> dict[str, Any]:
+    """Stop a queued or currently running firmware analysis job."""
     settings = get_settings()
-    run_dir = safe_join(Path(settings.fa_runs_dir), run_id)
+    try:
+        run_dir = safe_join(Path(settings.fa_runs_dir), run_id)
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    meta_file = run_dir / "run.json"
+    if not meta_file.is_file():
+        raise HTTPException(status_code=404, detail="Run not found")
+
+    data = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+    current_status = data.get("status", "UNKNOWN")
+    if current_status in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+        return {"run_id": run_id, "status": current_status, "stopped": False}
+
+    _stop_rq_job_for_run(settings, run_id, data)
+
+    data["status"] = "CANCELLED"
+    data["error"] = "Analysis stopped by user."
+    events = data.setdefault("events", [])
+    events.append(
+        {
+            "step": "pipeline",
+            "status": "CANCELLED",
+            "progress_pct": data.get("progress_pct", 0),
+            "message": "Analysis stopped by user.",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    meta_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    return {"run_id": run_id, "status": "CANCELLED", "stopped": True}
+
+
+@app.delete("/v1/analyses/{run_id}")
+def delete_analysis(run_id: str) -> dict[str, Any]:
+    """Stop the run if active, delete its local workspace directory, and purge its S3 objects."""
+    settings = get_settings()
+    try:
+        run_dir = safe_join(Path(settings.fa_runs_dir), run_id)
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     if not run_dir.exists():
         raise HTTPException(status_code=404, detail="Run not found")
+
+    meta_file = run_dir / "run.json"
+    if meta_file.is_file():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+            if meta.get("status") in {"QUEUED", "RUNNING"}:
+                _stop_rq_job_for_run(settings, run_id, meta)
+        except Exception:
+            pass
+
+    freed_bytes = directory_size_bytes(run_dir)
     shutil.rmtree(run_dir, ignore_errors=True)
-    return {"deleted": True}
+
+    s3_deleted = 0
+    try:
+        s3_deleted = S3ArtifactStore(settings).delete_prefix(f"runs/{run_id}/")
+    except Exception:
+        pass
+
+    return {
+        "deleted": True,
+        "run_id": run_id,
+        "freed_bytes": freed_bytes,
+        "s3_objects_deleted": s3_deleted,
+    }
+
+
+@app.delete("/v1/analyses")
+def purge_finished_analyses() -> dict[str, Any]:
+    """Delete all non-running runs from disk and S3 to reclaim workspace storage."""
+    settings = get_settings()
+    runs_root = Path(settings.fa_runs_dir)
+    if not runs_root.exists():
+        return {"deleted_runs": 0, "freed_bytes": 0, "s3_objects_deleted": 0}
+
+    store = S3ArtifactStore(settings)
+    deleted_runs = 0
+    freed_bytes = 0
+    s3_deleted = 0
+
+    for run_dir in list(runs_root.iterdir()):
+        if not run_dir.is_dir():
+            continue
+        meta_file = run_dir / "run.json"
+        status = "UNKNOWN"
+        if meta_file.is_file():
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+                status = meta.get("status", "UNKNOWN")
+            except Exception:
+                pass
+
+        if status in {"QUEUED", "RUNNING"}:
+            continue
+
+        run_id = run_dir.name
+        freed_bytes += directory_size_bytes(run_dir)
+        shutil.rmtree(run_dir, ignore_errors=True)
+        deleted_runs += 1
+
+        try:
+            s3_deleted += store.delete_prefix(f"runs/{run_id}/")
+        except Exception:
+            pass
+
+    return {
+        "deleted_runs": deleted_runs,
+        "freed_bytes": freed_bytes,
+        "s3_objects_deleted": s3_deleted,
+    }
 
 
 @app.get("/v1/analyses/{run_id}")
 def get_status(run_id: str) -> dict[str, Any]:
     settings = get_settings()
-    meta_file = Path(settings.fa_runs_dir) / run_id / "run.json"
+    run_dir = Path(settings.fa_runs_dir) / run_id
+    meta_file = run_dir / "run.json"
     if not meta_file.exists():
         raise HTTPException(status_code=404, detail="Run not found")
-    data = json.loads(meta_file.read_text())
+    data = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+    data["filename"] = _resolve_display_filename(run_dir, data)
     data.setdefault("progress_pct", 0)
     data.setdefault("events", [])
     return data
@@ -242,7 +404,7 @@ async def stream_run_telemetry(run_id: str) -> StreamingResponse:
                     last_offset = len(content)
                     yield f"event: log\ndata: {json.dumps({'chunk': new_chunk})}\n\n"
 
-            if status_data.get("status") in {"SUCCEEDED", "FAILED"}:
+            if status_data.get("status") in {"SUCCEEDED", "FAILED", "CANCELLED"}:
                 yield f"event: done\ndata: {json.dumps({'status': status_data.get('status')})}\n\n"
                 break
 
@@ -254,10 +416,16 @@ async def stream_run_telemetry(run_id: str) -> StreamingResponse:
 @app.get("/v1/analyses/{run_id}/result")
 def get_result(run_id: str) -> dict[str, Any]:
     settings = get_settings()
-    result_file = Path(settings.fa_runs_dir) / run_id / "artifacts" / "result.json"
+    run_dir = Path(settings.fa_runs_dir) / run_id
+    result_file = run_dir / "artifacts" / "result.json"
     if not result_file.exists():
         raise HTTPException(status_code=202, detail="Analysis still in progress or failed")
-    return json.loads(result_file.read_text())
+    res_data = json.loads(result_file.read_text(encoding="utf-8", errors="replace"))
+    meta_file = run_dir / "run.json"
+    if meta_file.is_file() and isinstance(res_data.get("input"), dict):
+        meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+        res_data["input"]["filename"] = _resolve_display_filename(run_dir, meta)
+    return res_data
 
 
 @app.get("/v1/analyses/{run_id}/manifest")

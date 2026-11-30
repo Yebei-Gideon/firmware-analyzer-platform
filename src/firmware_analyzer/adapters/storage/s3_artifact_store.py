@@ -42,6 +42,22 @@ class S3ArtifactStore:
             ExtraArgs={"ContentType": content_type},
         )
 
+    def delete_prefix(self, prefix: str) -> int:
+        """Delete all S3 objects under the given key prefix and return the count removed."""
+        deleted_count = 0
+        paginator = self._internal_client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=self.bucket, Prefix=prefix):
+            contents = page.get("Contents", [])
+            if not contents:
+                continue
+            objects = [{"Key": obj["Key"]} for obj in contents]
+            self._internal_client.delete_objects(
+                Bucket=self.bucket,
+                Delete={"Objects": objects, "Quiet": True},
+            )
+            deleted_count += len(objects)
+        return deleted_count
+
     def presign_get(self, s3_key: str) -> str:
         return str(
             self._public_client.generate_presigned_url(

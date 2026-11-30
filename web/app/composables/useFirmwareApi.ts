@@ -1,5 +1,5 @@
 // web/app/composables/useFirmwareApi.ts
-import { useLocalStorage } from '@vueuse/core'
+import {useLocalStorage} from '@vueuse/core'
 import type {
   AnalysisResult,
   CreateAnalysisResponse,
@@ -49,9 +49,13 @@ export function useFirmwareApi() {
   function rememberRun(runId: string, filename: string) {
     const filtered = recentRuns.value.filter(r => r.run_id !== runId)
     recentRuns.value = [
-      { run_id: runId, filename, submitted_at: new Date().toISOString() },
+      {run_id: runId, filename, submitted_at: new Date().toISOString()},
       ...filtered
     ].slice(0, 15)
+  }
+
+  function forgetRun(runId: string) {
+    recentRuns.value = recentRuns.value.filter(r => r.run_id !== runId)
   }
 
   async function uploadFirmware(file: File): Promise<CreateAnalysisResponse> {
@@ -66,8 +70,38 @@ export function useFirmwareApi() {
     return res
   }
 
-  async function listServerAnalyses(limit = 25): Promise<RunRecord[]> {
-    return await $fetch<RunRecord[]>(`${apiBase}/v1/analyses`, { query: { limit } })
+  async function listServerAnalyses(limit = 50): Promise<RunRecord[]> {
+    return await $fetch<RunRecord[]>(`${apiBase}/v1/analyses`, {query: {limit}})
+  }
+
+  async function cancelAnalysis(runId: string): Promise<{ run_id: string, status: string, stopped: boolean }> {
+    return await $fetch(`${apiBase}/v1/analyses/${runId}/cancel`, {
+      method: 'POST'
+    })
+  }
+
+  async function deleteAnalysis(runId: string): Promise<{
+    deleted: boolean,
+    run_id: string,
+    freed_bytes: number,
+    s3_objects_deleted: number
+  }> {
+    const res = await $fetch<{ deleted: boolean, run_id: string, freed_bytes: number, s3_objects_deleted: number }>(
+      `${apiBase}/v1/analyses/${runId}`,
+      {method: 'DELETE'}
+    )
+    forgetRun(runId)
+    return res
+  }
+
+  async function purgeFinishedAnalyses(): Promise<{
+    deleted_runs: number,
+    freed_bytes: number,
+    s3_objects_deleted: number
+  }> {
+    return await $fetch(`${apiBase}/v1/analyses`, {
+      method: 'DELETE'
+    })
   }
 
   async function fetchRunStatus(runId: string): Promise<RunRecord> {
@@ -83,7 +117,7 @@ export function useFirmwareApi() {
     line_count: number
     lines: string[]
   }> {
-    return await $fetch(`${apiBase}/v1/analyses/${runId}/logs`, { query: { tail } })
+    return await $fetch(`${apiBase}/v1/analyses/${runId}/logs`, {query: {tail}})
   }
 
   async function fetchSystemTelemetry(): Promise<SystemTelemetry> {
@@ -97,7 +131,7 @@ export function useFirmwareApi() {
   async function saveDefaultsConfig(yamlContent: string): Promise<ConfigResponse> {
     return await $fetch<ConfigResponse>(`${apiBase}/v1/config`, {
       method: 'PUT',
-      body: { yaml_content: yamlContent }
+      body: {yaml_content: yamlContent}
     })
   }
 
@@ -121,8 +155,12 @@ export function useFirmwareApi() {
     apiBase,
     recentRuns,
     rememberRun,
+    forgetRun,
     uploadFirmware,
     listServerAnalyses,
+    cancelAnalysis,
+    deleteAnalysis,
+    purgeFinishedAnalyses,
     fetchRunStatus,
     fetchRunResult,
     fetchRunLogs,

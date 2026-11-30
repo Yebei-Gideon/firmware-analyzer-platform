@@ -5,23 +5,39 @@ import { formatBytes, severityBadgeColor, useFirmwareApi } from '~/composables/u
 import type { AnalysisResult, RunRecord, Severity } from '~/types/analysis.ts'
 
 const route = useRoute()
+const router = useRouter()
+const toast = useToast()
 const runId = computed(() => String(route.params.id))
 
-const { fetchRunStatus, fetchRunResult, fetchRunLogs, artifactDownloadUrl } = useFirmwareApi()
+const {
+  fetchRunStatus,
+  fetchRunResult,
+  fetchRunLogs,
+  cancelAnalysis,
+  deleteAnalysis,
+  artifactDownloadUrl
+} = useFirmwareApi()
 const { copy, copied } = useClipboard()
 
 const runRecord = ref<RunRecord | null>(null)
 const analysisResult = ref<AnalysisResult | null>(null)
 const liveLogs = ref<string[]>([])
 const loadError = ref<string | null>(null)
+const isStopping = ref(false)
+const isDeleting = ref(false)
 
 const isTerminal = computed(
-  () => runRecord.value?.status === 'SUCCEEDED' || runRecord.value?.status === 'FAILED'
+  () =>
+    runRecord.value?.status === 'SUCCEEDED'
+    || runRecord.value?.status === 'FAILED'
+    || runRecord.value?.status === 'CANCELLED'
 )
 
-const displayTitle = computed(
-  () => analysisResult.value?.input?.filename || runRecord.value?.filename || 'Firmware Overview'
-)
+const displayTitle = computed(() => {
+  const resName = analysisResult.value?.input?.filename
+  if (resName && resName !== 'firmware.bin') return resName
+  return runRecord.value?.filename || resName || 'Firmware Overview'
+})
 
 const recentEvents = computed(() => (runRecord.value?.events ?? []).slice(-6))
 
@@ -39,7 +55,7 @@ async function pollState() {
     if (status.status === 'SUCCEEDED' && !analysisResult.value) {
       analysisResult.value = await fetchRunResult(runId.value)
       pause()
-    } else if (status.status === 'FAILED') {
+    } else if (status.status === 'FAILED' || status.status === 'CANCELLED') {
       pause()
     }
   } catch (err: unknown) {
@@ -49,6 +65,53 @@ async function pollState() {
 }
 
 const { pause } = useIntervalFn(pollState, 1200, { immediateCallback: true })
+
+async function handleStop() {
+  if (isStopping.value) return
+  isStopping.value = true
+  try {
+    await cancelAnalysis(runId.value)
+    toast.add({
+      title: 'Analysis stopped',
+      description: 'The running worker job has been cancelled.',
+      color: 'warning',
+      icon: 'i-lucide-octagon-x'
+    })
+    await pollState()
+  } catch (err: unknown) {
+    toast.add({
+      title: 'Unable to stop run',
+      description: err instanceof Error ? err.message : 'Cancel request failed.',
+      color: 'error'
+    })
+  } finally {
+    isStopping.value = false
+  }
+}
+
+async function handleDelete() {
+  if (isDeleting.value) return
+  isDeleting.value = true
+  try {
+    pause()
+    const res = await deleteAnalysis(runId.value)
+    toast.add({
+      title: 'Run deleted',
+      description: `Freed ${formatBytes(res.freed_bytes)} on disk and removed ${res.s3_objects_deleted} S3 objects.`,
+      color: 'success',
+      icon: 'i-lucide-trash-2'
+    })
+    await router.push('/')
+  } catch (err: unknown) {
+    toast.add({
+      title: 'Delete failed',
+      description: err instanceof Error ? err.message : 'Unable to delete run.',
+      color: 'error'
+    })
+  } finally {
+    isDeleting.value = false
+  }
+}
 
 const severityCounts = computed(() => {
   const counts: Record<Severity, number> = {
@@ -89,12 +152,27 @@ const totalVulns = computed(() =>
                   ? 'success'
                   : runRecord.status === 'FAILED'
                     ? 'error'
-                    : 'warning'
+                    : runRecord.status === 'CANCELLED'
+                      ? 'neutral'
+                      : 'warning'
               "
               size="sm"
             >
               {{ runRecord.status }}
             </UBadge>
+
+            <UButton
+              v-if="runRecord && !isTerminal"
+              size="xs"
+              color="error"
+              variant="soft"
+              icon="i-lucide-square"
+              :loading="isStopping"
+              @click="handleStop"
+            >
+              Stop Analysis
+            </UButton>
+
             <UButton
               size="xs"
               color="neutral"
@@ -103,6 +181,17 @@ const totalVulns = computed(() =>
               @click="copy(runId)"
             >
               {{ copied ? 'Copied' : runId.slice(0, 8) }}
+            </UButton>
+
+            <UButton
+              size="xs"
+              color="error"
+              variant="ghost"
+              icon="i-lucide-trash-2"
+              :loading="isDeleting"
+              @click="handleDelete"
+            >
+              Delete
             </UButton>
           </div>
         </template>
@@ -195,6 +284,15 @@ const totalVulns = computed(() =>
           icon="i-lucide-octagon-alert"
           title="Analysis Failed"
           :description="loadError || runRecord?.error || 'Worker reported a fatal error.'"
+        />
+
+        <UAlert
+          v-else-if="runRecord?.status === 'CANCELLED'"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-octagon-x"
+          title="Analysis Cancelled"
+          :description="runRecord?.error || 'Analysis was stopped by user.'"
         />
 
         <!-- Live Progress Card -->
@@ -290,7 +388,7 @@ const totalVulns = computed(() =>
                     Filename
                   </dt>
                   <dd class="font-mono text-highlighted">
-                    {{ analysisResult.input.filename }}
+                    {{ displayTitle }}
                   </dd>
                 </div>
                 <div class="flex justify-between gap-4">
