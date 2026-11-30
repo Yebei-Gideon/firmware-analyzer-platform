@@ -1,8 +1,8 @@
 <!-- web/app/pages/runs/[id]/index.vue -->
 <script setup lang="ts">
 import { useClipboard, useIntervalFn } from '@vueuse/core'
-import { formatBytes, severityBadgeColor, useFirmwareApi } from '~/composables/useFirmwareApi'
-import type { AnalysisResult, RunRecord, Severity } from '~/types/analysis'
+import { formatBytes, severityBadgeColor, useFirmwareApi } from '~/composables/useFirmwareApi.ts'
+import type { AnalysisResult, RunRecord, Severity } from '~/types/analysis.ts'
 
 const route = useRoute()
 const runId = computed(() => String(route.params.id))
