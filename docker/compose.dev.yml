@@ -53,15 +53,22 @@ services:
       context: ..
       dockerfile: docker/Dockerfile.web
       target: dev
+    image: firmware-analyzer-web:dev
     container_name: fa-dev-web
+    env_file:
+      - .env.dev
     environment:
-      NUXT_API_INTERNAL_URL: http://api:8080
+      NUXT_API_INTERNAL_URL: ${NUXT_API_INTERNAL_URL:-http://api:8080}
+      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-/api}
     ports:
-      - "3000:3000"
+      - "${FA_WEB_PORT:-3000}:3000"
     volumes:
       - ../web/app:/app/app
+      - ../web/server:/app/server
       - ../web/public:/app/public
       - ../web/nuxt.config.ts:/app/nuxt.config.ts
+      - fa_dev_web_node_modules:/app/node_modules
+      - fa_dev_web_nuxt:/app/.nuxt
     depends_on:
       api:
         condition: service_healthy
@@ -97,7 +104,7 @@ services:
   redis:
     image: redis:8.12.0-alpine3.23
     container_name: fa-dev-redis
-    command: ["redis-server", "--appendonly", "yes"]
+    command: [ "redis-server", "--appendonly", "yes" ]
     ports:
       - "6379:6379"
     volumes:
@@ -105,7 +112,7 @@ services:
     networks:
       - fa_dev_backend
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: [ "CMD", "redis-cli", "ping" ]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -147,7 +154,7 @@ services:
       - fa_dev_frontend
       - fa_dev_backend
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1"]
+      test: [ "CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -177,12 +184,22 @@ services:
 
 volumes:
   fa_dev_work:
+    name: fa_dev_work
   fa_dev_redis_data:
+    name: fa_dev_redis_data
   fa_dev_redisinsight_data:
+    name: fa_dev_redisinsight_data
   fa_dev_rustfs_data:
+    name: fa_dev_rustfs_data
+  fa_dev_web_node_modules:
+    name: fa_dev_web_node_modules
+  fa_dev_web_nuxt:
+    name: fa_dev_web_nuxt
 
 networks:
   fa_dev_frontend:
+    name: fa_dev_frontend
     driver: bridge
   fa_dev_backend:
+    name: fa_dev_backend
     driver: bridge

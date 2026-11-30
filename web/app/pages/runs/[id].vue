@@ -555,7 +555,7 @@ const tabItems = computed(() => [
         </div>
       </template>
 
-      <!-- 5. FILES & QEMU TAB -->
+      <!-- 5. FILES & QEMU TAB (Interactive Filesystem Tree + QEMU Probe) -->
       <template #files>
         <div class="pt-4 space-y-6">
           <UCard v-if="Object.keys(analysisResult.emulation || {}).length > 0">
@@ -564,23 +564,14 @@ const tabItems = computed(() => [
                 QEMU User-Mode Emulation Probe
               </h2>
             </template>
-            <pre class="overflow-x-auto rounded-lg bg-elevated p-3 font-mono text-xs text-highlighted">{{
-                JSON.stringify(analysisResult.emulation, null, 2)
-            }}</pre>
+            <pre class="overflow-x-auto rounded-lg bg-elevated p-3 font-mono text-xs text-highlighted">{{ JSON.stringify(analysisResult.emulation, null, 2) }}</pre>
           </UCard>
 
-          <UTable
-            :data="analysisResult.extracted_files.slice(0, 500)"
-            :columns="[
-              { accessorKey: 'relative_path', header: 'Extracted Path' },
-              { accessorKey: 'mime_type', header: 'MIME Type' },
-              { accessorKey: 'size_bytes', header: 'Size' }
-            ]"
-          >
-            <template #size_bytes-cell="{ row }">
-              <span class="font-mono text-xs">{{ formatBytes(row.original.size_bytes) }}</span>
-            </template>
-          </UTable>
+          <FirmwareExtractedFileTree
+            :run-id="runId"
+            :files="analysisResult.extracted_files"
+            :findings="analysisResult.findings"
+          />
         </div>
       </template>
     </UTabs>

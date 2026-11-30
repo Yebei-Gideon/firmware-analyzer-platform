@@ -181,7 +181,7 @@ restart)
 recreate)
   run_recreate "$@"
   ;;
-api | worker | redis | rustfs | rustfs-init)
+api | worker | web | redis | rustfs | rustfs-init)
   parse_watch_flag "$@"
   if [ "$WATCH_MODE" = true ]; then
     # shellcheck disable=SC2086

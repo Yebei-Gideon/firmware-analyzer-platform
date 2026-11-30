@@ -1,3 +1,4 @@
+# docker/Dockerfile
 # syntax=docker/dockerfile:1.7
 
 # ==============================================================================
@@ -32,7 +33,6 @@ WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
 
-# Install production dependencies, YARA, and flash filesystem extractors via uv
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --python /opt/venv/bin/python ".[yara]" jefferson ubi_reader
 
@@ -85,7 +85,6 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 
 USER analyzer
 
-VOLUME ["/work"]
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
@@ -117,7 +116,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Copy both pyproject.toml and README.md so hatchling editable install succeeds
 COPY pyproject.toml README.md ./
 
 RUN --mount=type=cache,target=/root/.cache/uv \

@@ -1,3 +1,4 @@
+# docker/compose.prod.yml
 name: firmware-analyzer-prod
 
 x-prod-app: &prod-app
@@ -56,6 +57,31 @@ services:
           cpus: "0.5"
           memory: 512M
 
+  web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+      target: runtime
+    image: firmware-analyzer-web:prod
+    container_name: fa-prod-web
+    env_file:
+      - .env.prod
+    environment:
+      NUXT_API_INTERNAL_URL: ${NUXT_API_INTERNAL_URL:-http://api:8080}
+      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-/api}
+    ports:
+      - "${FA_WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - fa_prod_frontend
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: always
+
   worker:
     <<: *prod-app
     container_name: fa-prod-worker
@@ -92,13 +118,13 @@ services:
   redis:
     image: redis:8.12.0-alpine3.23
     container_name: fa-prod-redis
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    command: [ "redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction" ]
     volumes:
       - fa_prod_redis_data:/data
     networks:
       - fa_prod_backend
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: [ "CMD", "redis-cli", "ping" ]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -126,7 +152,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1"]
+      test: [ "CMD-SHELL", "curl -sf http://localhost:9000/health || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -156,11 +182,16 @@ services:
 
 volumes:
   fa_prod_work:
+    name: fa_prod_work
   fa_prod_redis_data:
+    name: fa_prod_redis_data
   fa_prod_rustfs_data:
+    name: fa_prod_rustfs_data
 
 networks:
   fa_prod_frontend:
+    name: fa_prod_frontend
     driver: bridge
   fa_prod_backend:
+    name: fa_prod_backend
     driver: bridge
