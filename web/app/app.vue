@@ -1,9 +1,9 @@
 <template>
   <UApp>
     <NuxtLayout>
-      <NuxtRouteAnnouncer/>
-      <NuxtLoadingIndicator/>
-      <NuxtPage/>
+      <NuxtRouteAnnouncer />
+      <NuxtLoadingIndicator />
+      <NuxtPage />
     </NuxtLayout>
   </UApp>
 </template>

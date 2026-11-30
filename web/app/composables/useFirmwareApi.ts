@@ -1,10 +1,10 @@
 // web/app/composables/useFirmwareApi.ts
-import {useLocalStorage} from '@vueuse/core'
+import { useLocalStorage } from '@vueuse/core'
 import type {
   AnalysisResult,
   CreateAnalysisResponse,
   RunRecord,
-  Severity,
+  Severity
 } from '~/types/analysis'
 
 export interface RecentRunEntry {
@@ -20,10 +20,10 @@ export function useFirmwareApi() {
   const recentRuns = useLocalStorage<RecentRunEntry[]>('fa:recent-runs', [])
 
   function rememberRun(runId: string, filename: string) {
-    const filtered = recentRuns.value.filter((r) => r.run_id !== runId)
+    const filtered = recentRuns.value.filter(r => r.run_id !== runId)
     recentRuns.value = [
-      {run_id: runId, filename, submitted_at: new Date().toISOString()},
-      ...filtered,
+      { run_id: runId, filename, submitted_at: new Date().toISOString() },
+      ...filtered
     ].slice(0, 15)
   }
 
@@ -33,7 +33,7 @@ export function useFirmwareApi() {
 
     const res = await $fetch<CreateAnalysisResponse>(`${apiBase}/v1/analyses`, {
       method: 'POST',
-      body: formData,
+      body: formData
     })
     rememberRun(res.run_id, file.name)
     return res
@@ -58,12 +58,12 @@ export function useFirmwareApi() {
     uploadFirmware,
     fetchRunStatus,
     fetchRunResult,
-    artifactDownloadUrl,
+    artifactDownloadUrl
   }
 }
 
 export function severityBadgeColor(
-  severity: Severity,
+  severity: Severity
 ): 'error' | 'warning' | 'info' | 'neutral' {
   switch (severity) {
     case 'CRITICAL':

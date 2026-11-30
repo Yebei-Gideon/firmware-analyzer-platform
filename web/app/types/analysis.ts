@@ -1,15 +1,15 @@
 // web/app/types/analysis.ts
 export type RunStatus = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED'
 export type Severity = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'INFO'
-export type FindingCategory =
-  | 'SECRET'
-  | 'VULNERABILITY'
-  | 'BINARY_HARDENING'
-  | 'YARA'
-  | 'CONFIGURATION'
-  | 'CRYPTO'
-  | 'EMULATION'
-  | 'GENERAL'
+export type FindingCategory
+  = | 'SECRET'
+    | 'VULNERABILITY'
+    | 'BINARY_HARDENING'
+    | 'YARA'
+    | 'CONFIGURATION'
+    | 'CRYPTO'
+    | 'EMULATION'
+    | 'GENERAL'
 
 export interface ProgressEvent {
   timestamp: string

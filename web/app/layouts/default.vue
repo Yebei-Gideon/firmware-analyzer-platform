@@ -3,13 +3,15 @@
 </script>
 
 <template>
-  <AppHeader/>
+  <div>
+    <AppHeader />
 
-  <UMain>
-    <slot/>
-  </UMain>
+    <UMain>
+      <slot />
+    </UMain>
 
-  <AppFooter/>
+    <AppFooter />
+  </div>
 </template>
 
 <style scoped>

@@ -1,18 +1,18 @@
 <!-- web/app/pages/runs/[id].vue -->
 <script setup lang="ts">
-import {useClipboard, useIntervalFn} from '@vueuse/core'
+import { useClipboard, useIntervalFn } from '@vueuse/core'
 import {
   formatBytes,
   severityBadgeColor,
-  useFirmwareApi,
+  useFirmwareApi
 } from '~/composables/useFirmwareApi'
-import type {AnalysisResult, RunRecord, Severity} from '~/types/analysis'
+import type { AnalysisResult, RunRecord, Severity } from '~/types/analysis'
 
 const route = useRoute()
 const runId = computed(() => String(route.params.id))
 
-const {fetchRunStatus, fetchRunResult, artifactDownloadUrl} = useFirmwareApi()
-const {copy, copied} = useClipboard()
+const { fetchRunStatus, fetchRunResult, artifactDownloadUrl } = useFirmwareApi()
+const { copy, copied } = useClipboard()
 
 const runRecord = ref<RunRecord | null>(null)
 const analysisResult = ref<AnalysisResult | null>(null)
@@ -23,8 +23,8 @@ const searchQuery = ref('')
 
 const isTerminal = computed(
   () =>
-    runRecord.value?.status === 'SUCCEEDED' ||
-    runRecord.value?.status === 'FAILED',
+    runRecord.value?.status === 'SUCCEEDED'
+    || runRecord.value?.status === 'FAILED'
 )
 
 async function pollState() {
@@ -39,13 +39,13 @@ async function pollState() {
       pause()
     }
   } catch (err: unknown) {
-    loadError.value =
-      err instanceof Error ? err.message : 'Unable to fetch analysis run.'
+    loadError.value
+      = err instanceof Error ? err.message : 'Unable to fetch analysis run.'
     pause()
   }
 }
 
-const {pause} = useIntervalFn(pollState, 1500, {immediateCallback: true})
+const { pause } = useIntervalFn(pollState, 1500, { immediateCallback: true })
 
 const severityCounts = computed(() => {
   const counts: Record<Severity, number> = {
@@ -53,7 +53,7 @@ const severityCounts = computed(() => {
     HIGH: 0,
     MEDIUM: 0,
     LOW: 0,
-    INFO: 0,
+    INFO: 0
   }
   for (const f of analysisResult.value?.findings ?? []) {
     counts[f.severity] = (counts[f.severity] || 0) + 1
@@ -70,10 +70,10 @@ const filteredFindings = computed(() => {
     if (!searchQuery.value.trim()) return true
     const q = searchQuery.value.toLowerCase()
     return (
-      f.title.toLowerCase().includes(q) ||
-      f.description.toLowerCase().includes(q) ||
-      (f.file_path ?? '').toLowerCase().includes(q) ||
-      f.id.toLowerCase().includes(q)
+      f.title.toLowerCase().includes(q)
+      || f.description.toLowerCase().includes(q)
+      || (f.file_path ?? '').toLowerCase().includes(q)
+      || f.id.toLowerCase().includes(q)
     )
   })
 })
@@ -81,32 +81,32 @@ const filteredFindings = computed(() => {
 const totalVulns = computed(() =>
   (analysisResult.value?.components ?? []).reduce(
     (acc, c) => acc + c.vulnerabilities.length,
-    0,
-  ),
+    0
+  )
 )
 
 const tabItems = computed(() => [
-  {label: 'Overview', icon: 'i-lucide-layout-dashboard', slot: 'overview'},
+  { label: 'Overview', icon: 'i-lucide-layout-dashboard', slot: 'overview' },
   {
     label: `Findings (${analysisResult.value?.findings.length ?? 0})`,
     icon: 'i-lucide-shield-alert',
-    slot: 'findings',
+    slot: 'findings'
   },
   {
     label: `SBOM & CVEs (${analysisResult.value?.components.length ?? 0})`,
     icon: 'i-lucide-package-check',
-    slot: 'sbom',
+    slot: 'sbom'
   },
   {
     label: `ELF Binaries (${analysisResult.value?.elf_binaries.length ?? 0})`,
     icon: 'i-lucide-binary',
-    slot: 'elf',
+    slot: 'elf'
   },
   {
     label: `Files & QEMU (${analysisResult.value?.extracted_files.length ?? 0})`,
     icon: 'i-lucide-folder-tree',
-    slot: 'files',
-  },
+    slot: 'files'
+  }
 ])
 </script>
 
@@ -116,7 +116,10 @@ const tabItems = computed(() => [
     <div class="flex flex-wrap items-center justify-between gap-4">
       <div class="space-y-1">
         <div class="flex items-center gap-2 text-xs text-muted">
-          <NuxtLink to="/" class="hover:text-primary underline">
+          <NuxtLink
+            to="/"
+            class="hover:text-primary underline"
+          >
             Analyses
           </NuxtLink>
           <span aria-hidden="true">/</span>
@@ -152,7 +155,10 @@ const tabItems = computed(() => [
       </div>
 
       <!-- Artifact Download Actions -->
-      <div v-if="analysisResult" class="flex flex-wrap items-center gap-2">
+      <div
+        v-if="analysisResult"
+        class="flex flex-wrap items-center gap-2"
+      >
         <UButton
           :to="artifactDownloadUrl(runId, 'sbom.cdx.json')"
           target="_blank"
@@ -197,11 +203,18 @@ const tabItems = computed(() => [
     />
 
     <!-- Live Progress Card while Running -->
-    <UCard v-if="runRecord && !isTerminal" aria-live="polite">
+    <UCard
+      v-if="runRecord && !isTerminal"
+      aria-live="polite"
+    >
       <div class="space-y-4">
         <div class="flex items-center justify-between">
           <div class="flex items-center gap-2">
-            <UIcon name="i-lucide-loader-2" class="size-5 animate-spin text-primary" aria-hidden="true"/>
+            <UIcon
+              name="i-lucide-loader-2"
+              class="size-5 animate-spin text-primary"
+              aria-hidden="true"
+            />
             <span class="font-medium text-highlighted">
               Analyzing firmware image…
             </span>
@@ -234,15 +247,27 @@ const tabItems = computed(() => [
     </UCard>
 
     <!-- Completed Report Tabs -->
-    <UTabs v-if="analysisResult" :items="tabItems" class="w-full">
+    <UTabs
+      v-if="analysisResult"
+      :items="tabItems"
+      class="w-full"
+    >
       <!-- 1. OVERVIEW TAB -->
       <template #overview>
         <div class="pt-4 space-y-6">
           <!-- KPI Row -->
           <div class="grid grid-cols-2 gap-4 sm:grid-cols-5">
-            <UCard v-for="sev in (['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] as Severity[])" :key="sev">
+            <UCard
+              v-for="sev in (['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] as Severity[])"
+              :key="sev"
+            >
               <div class="space-y-1">
-                <UBadge :color="severityBadgeColor(sev)" size="xs">{{ sev }}</UBadge>
+                <UBadge
+                  :color="severityBadgeColor(sev)"
+                  size="xs"
+                >
+                  {{ sev }}
+                </UBadge>
                 <p class="text-2xl font-bold text-highlighted">
                   {{ severityCounts[sev] }}
                 </p>
@@ -254,19 +279,31 @@ const tabItems = computed(() => [
             <!-- Input Triage Metadata -->
             <UCard v-if="analysisResult.input">
               <template #header>
-                <h2 class="font-semibold text-highlighted">Input Firmware Triage</h2>
+                <h2 class="font-semibold text-highlighted">
+                  Input Firmware Triage
+                </h2>
               </template>
               <dl class="space-y-2.5 text-sm">
                 <div class="flex justify-between gap-4">
-                  <dt class="text-muted">Size</dt>
-                  <dd class="font-mono text-highlighted">{{ formatBytes(analysisResult.input.size_bytes) }}</dd>
+                  <dt class="text-muted">
+                    Size
+                  </dt>
+                  <dd class="font-mono text-highlighted">
+                    {{ formatBytes(analysisResult.input.size_bytes) }}
+                  </dd>
                 </div>
                 <div class="flex justify-between gap-4">
-                  <dt class="text-muted">MIME Type</dt>
-                  <dd class="font-mono text-highlighted">{{ analysisResult.input.mime_type }}</dd>
+                  <dt class="text-muted">
+                    MIME Type
+                  </dt>
+                  <dd class="font-mono text-highlighted">
+                    {{ analysisResult.input.mime_type }}
+                  </dd>
                 </div>
                 <div class="flex justify-between gap-4">
-                  <dt class="text-muted">Shannon Entropy</dt>
+                  <dt class="text-muted">
+                    Shannon Entropy
+                  </dt>
                   <dd class="flex items-center gap-2 font-mono text-highlighted">
                     {{ analysisResult.input.shannon_entropy }} / 8.0
                     <UBadge
@@ -279,7 +316,9 @@ const tabItems = computed(() => [
                   </dd>
                 </div>
                 <div class="space-y-1">
-                  <dt class="text-muted">SHA-256</dt>
+                  <dt class="text-muted">
+                    SHA-256
+                  </dt>
                   <dd class="break-all rounded bg-elevated px-2 py-1 font-mono text-xs text-highlighted">
                     {{ analysisResult.input.sha256 }}
                   </dd>
@@ -290,28 +329,40 @@ const tabItems = computed(() => [
             <!-- Extraction & SBOM Summary -->
             <UCard>
               <template #header>
-                <h2 class="font-semibold text-highlighted">Pipeline Execution Summary</h2>
+                <h2 class="font-semibold text-highlighted">
+                  Pipeline Execution Summary
+                </h2>
               </template>
               <dl class="space-y-2.5 text-sm">
                 <div class="flex justify-between gap-4">
-                  <dt class="text-muted">Duration</dt>
-                  <dd class="font-mono text-highlighted">{{ analysisResult.duration_seconds }}s</dd>
+                  <dt class="text-muted">
+                    Duration
+                  </dt>
+                  <dd class="font-mono text-highlighted">
+                    {{ analysisResult.duration_seconds }}s
+                  </dd>
                 </div>
                 <div class="flex justify-between gap-4">
-                  <dt class="text-muted">Extracted Files</dt>
+                  <dt class="text-muted">
+                    Extracted Files
+                  </dt>
                   <dd class="font-mono text-highlighted">
                     {{ analysisResult.extraction_summary.total_extracted_files ?? 0 }}
                     ({{ formatBytes(analysisResult.extraction_summary.total_extracted_bytes) }})
                   </dd>
                 </div>
                 <div class="flex justify-between gap-4">
-                  <dt class="text-muted">Extractors Used</dt>
+                  <dt class="text-muted">
+                    Extractors Used
+                  </dt>
                   <dd class="font-mono text-highlighted">
                     {{ (analysisResult.extraction_summary.extractors_used ?? []).join(', ') || 'none' }}
                   </dd>
                 </div>
                 <div class="flex justify-between gap-4">
-                  <dt class="text-muted">SBOM Components / CVEs</dt>
+                  <dt class="text-muted">
+                    SBOM Components / CVEs
+                  </dt>
                   <dd class="font-mono text-highlighted">
                     {{ analysisResult.components.length }} packages &middot; {{ totalVulns }} CVEs
                   </dd>
@@ -326,7 +377,11 @@ const tabItems = computed(() => [
       <template #findings>
         <div class="pt-4 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter findings by severity">
+            <div
+              class="flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label="Filter findings by severity"
+            >
               <UButton
                 v-for="opt in (['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'] as const)"
                 :key="opt"
@@ -348,20 +403,35 @@ const tabItems = computed(() => [
             />
           </div>
 
-          <div v-if="filteredFindings.length === 0"
-               class="rounded-xl border border-default p-8 text-center text-sm text-muted">
+          <div
+            v-if="filteredFindings.length === 0"
+            class="rounded-xl border border-default p-8 text-center text-sm text-muted"
+          >
             No findings match the current filter.
           </div>
 
-          <div v-else class="space-y-3">
-            <UCard v-for="finding in filteredFindings" :key="finding.id">
+          <div
+            v-else
+            class="space-y-3"
+          >
+            <UCard
+              v-for="finding in filteredFindings"
+              :key="finding.id"
+            >
               <div class="space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex items-center gap-2">
-                    <UBadge :color="severityBadgeColor(finding.severity)" size="sm">
+                    <UBadge
+                      :color="severityBadgeColor(finding.severity)"
+                      size="sm"
+                    >
                       {{ finding.severity }}
                     </UBadge>
-                    <UBadge color="neutral" variant="outline" size="xs">
+                    <UBadge
+                      color="neutral"
+                      variant="outline"
+                      size="xs"
+                    >
                       {{ finding.category }}
                     </UBadge>
                     <h3 class="font-semibold text-highlighted">
@@ -375,7 +445,10 @@ const tabItems = computed(() => [
                   {{ finding.description }}
                 </p>
 
-                <p v-if="finding.file_path" class="font-mono text-xs text-muted">
+                <p
+                  v-if="finding.file_path"
+                  class="font-mono text-xs text-muted"
+                >
                   File: {{ finding.file_path }}<span v-if="finding.line_number">:{{ finding.line_number }}</span>
                 </p>
 
@@ -384,7 +457,10 @@ const tabItems = computed(() => [
                   class="overflow-x-auto rounded-lg bg-elevated p-2.5 font-mono text-xs text-highlighted"
                 >{{ finding.evidence }}</pre>
 
-                <p v-if="finding.remediation" class="text-xs text-primary">
+                <p
+                  v-if="finding.remediation"
+                  class="text-xs text-primary"
+                >
                   <strong>Remediation:</strong> {{ finding.remediation }}
                 </p>
               </div>
@@ -403,11 +479,14 @@ const tabItems = computed(() => [
               { accessorKey: 'version', header: 'Version' },
               { accessorKey: 'ecosystem', header: 'Ecosystem' },
               { accessorKey: 'purl', header: 'Package URL (purl)' },
-              { accessorKey: 'vulnerabilities', header: 'CVEs' },
+              { accessorKey: 'vulnerabilities', header: 'CVEs' }
             ]"
           >
             <template #vulnerabilities-cell="{ row }">
-              <div v-if="row.original.vulnerabilities.length > 0" class="flex flex-wrap gap-1">
+              <div
+                v-if="row.original.vulnerabilities.length > 0"
+                class="flex flex-wrap gap-1"
+              >
                 <UBadge
                   v-for="v in row.original.vulnerabilities"
                   :key="v.cve_id"
@@ -417,7 +496,10 @@ const tabItems = computed(() => [
                   {{ v.cve_id }}
                 </UBadge>
               </div>
-              <span v-else class="text-xs text-muted">None</span>
+              <span
+                v-else
+                class="text-xs text-muted"
+              >None</span>
             </template>
           </UTable>
         </div>
@@ -432,15 +514,21 @@ const tabItems = computed(() => [
               { accessorKey: 'relative_path', header: 'Binary Path' },
               { accessorKey: 'architecture', header: 'Arch' },
               { accessorKey: 'bits', header: 'Bits' },
-              { accessorKey: 'mitigations', header: 'Mitigations (NX / PIE / RELRO / Canary)' },
+              { accessorKey: 'mitigations', header: 'Mitigations (NX / PIE / RELRO / Canary)' }
             ]"
           >
             <template #mitigations-cell="{ row }">
               <div class="flex flex-wrap gap-1.5">
-                <UBadge :color="row.original.mitigations.nx ? 'success' : 'error'" size="xs">
+                <UBadge
+                  :color="row.original.mitigations.nx ? 'success' : 'error'"
+                  size="xs"
+                >
                   NX: {{ row.original.mitigations.nx ? 'Yes' : 'No' }}
                 </UBadge>
-                <UBadge :color="row.original.mitigations.pie ? 'success' : 'warning'" size="xs">
+                <UBadge
+                  :color="row.original.mitigations.pie ? 'success' : 'warning'"
+                  size="xs"
+                >
                   PIE: {{ row.original.mitigations.pie ? 'Yes' : 'No' }}
                 </UBadge>
                 <UBadge
@@ -455,7 +543,10 @@ const tabItems = computed(() => [
                 >
                   RELRO: {{ row.original.mitigations.relro }}
                 </UBadge>
-                <UBadge :color="row.original.mitigations.canary ? 'success' : 'error'" size="xs">
+                <UBadge
+                  :color="row.original.mitigations.canary ? 'success' : 'error'"
+                  size="xs"
+                >
                   Canary: {{ row.original.mitigations.canary ? 'Yes' : 'No' }}
                 </UBadge>
               </div>
@@ -469,11 +560,13 @@ const tabItems = computed(() => [
         <div class="pt-4 space-y-6">
           <UCard v-if="Object.keys(analysisResult.emulation || {}).length > 0">
             <template #header>
-              <h2 class="font-semibold text-highlighted">QEMU User-Mode Emulation Probe</h2>
+              <h2 class="font-semibold text-highlighted">
+                QEMU User-Mode Emulation Probe
+              </h2>
             </template>
             <pre class="overflow-x-auto rounded-lg bg-elevated p-3 font-mono text-xs text-highlighted">{{
                 JSON.stringify(analysisResult.emulation, null, 2)
-              }}</pre>
+            }}</pre>
           </UCard>
 
           <UTable
@@ -481,7 +574,7 @@ const tabItems = computed(() => [
             :columns="[
               { accessorKey: 'relative_path', header: 'Extracted Path' },
               { accessorKey: 'mime_type', header: 'MIME Type' },
-              { accessorKey: 'size_bytes', header: 'Size' },
+              { accessorKey: 'size_bytes', header: 'Size' }
             ]"
           >
             <template #size_bytes-cell="{ row }">

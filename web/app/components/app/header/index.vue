@@ -1,22 +1,33 @@
 <!-- web/app/components/app/header/index.vue -->
 <script setup lang="ts">
-const {data: readyStatus} = useFetch<{ status: string }>('/api/readyz', {
+const { data: readyStatus } = useFetch<{ status: string }>('/api/readyz', {
   server: false,
-  lazy: true,
+  lazy: true
 })
 
 const isReady = computed(() => readyStatus.value?.status === 'ready')
 </script>
 
 <template>
-  <UHeader to="/" title="Firmware Analyzer">
+  <UHeader
+    to="/"
+    title="Firmware Analyzer"
+  >
     <template #title>
       <div class="flex items-center gap-2.5">
-        <UIcon name="i-lucide-cpu" class="size-6 text-primary" aria-hidden="true"/>
+        <UIcon
+          name="i-lucide-cpu"
+          class="size-6 text-primary"
+          aria-hidden="true"
+        />
         <span class="font-semibold tracking-tight text-highlighted">
           Firmware Analyzer
         </span>
-        <UBadge color="primary" variant="subtle" size="xs">
+        <UBadge
+          color="primary"
+          variant="subtle"
+          size="xs"
+        >
           v0.1
         </UBadge>
       </div>
@@ -39,7 +50,7 @@ const isReady = computed(() => readyStatus.value?.status === 'ready')
           {{ isReady ? 'Engine Ready' : 'Connecting...' }}
         </UBadge>
 
-        <UColorModeButton aria-label="Toggle color theme"/>
+        <UColorModeButton aria-label="Toggle color theme" />
       </div>
     </template>
   </UHeader>

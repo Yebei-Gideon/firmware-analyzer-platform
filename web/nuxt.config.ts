@@ -10,6 +10,19 @@ export default defineNuxtConfig({
     enabled: true
   },
 
+  app: {
+    head: {
+      title: 'Firmware Analyzer Platform',
+      htmlAttrs: { lang: 'en' },
+      meta: [
+        {
+          name: 'description',
+          content: 'Automated firmware extraction, SBOM generation, and security static/QEMU analysis.'
+        }
+      ]
+    }
+  },
+
   css: ['~/assets/css/main.css'],
 
   ui: {
@@ -22,36 +35,19 @@ export default defineNuxtConfig({
     }
   },
 
-
   runtimeConfig: {
     apiInternalUrl: process.env.NUXT_API_INTERNAL_URL || 'http://localhost:8080',
     public: {
-      apiBase: '/api',
-    },
+      apiBase: '/api'
+    }
   },
 
-  routeRules: {
-    '/api/**': {
-      proxy: `${process.env.NUXT_API_INTERNAL_URL || 'http://localhost:8080'}/**`,
-    },
-  },
-
-    eslint: {
+  eslint: {
     config: {
       stylistic: {
         commaDangle: 'never',
         braceStyle: '1tbs'
       }
     }
-  },
-
-  app: {
-    head: {
-      title: 'Firmware Analyzer Platform',
-      htmlAttrs: { lang: 'en' },
-      meta: [
-        { name: 'description', content: 'Automated firmware extraction, SBOM generation, and security static/QEMU analysis.' },
-      ],
-    },
-  },
+  }
 })

@@ -1,4 +1,7 @@
 <!-- web/app/components/app/footer/index.vue -->
+<script setup lang="ts">
+</script>
+
 <template>
   <UFooter>
     <template #left>

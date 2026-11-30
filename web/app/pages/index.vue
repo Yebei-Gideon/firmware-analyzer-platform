@@ -1,11 +1,11 @@
 <!-- web/app/pages/index.vue -->
 <script setup lang="ts">
-import {useDropZone} from '@vueuse/core'
-import {formatBytes, useFirmwareApi} from '~/composables/useFirmwareApi'
+import { useDropZone } from '@vueuse/core'
+import { formatBytes, useFirmwareApi } from '~/composables/useFirmwareApi'
 
 const router = useRouter()
 const toast = useToast()
-const {uploadFirmware, recentRuns} = useFirmwareApi()
+const { uploadFirmware, recentRuns } = useFirmwareApi()
 
 const dropZoneRef = ref<HTMLElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
@@ -20,9 +20,9 @@ function handleFiles(files: File[] | FileList | null) {
   selectedFile.value = file
 }
 
-const {isOverDropZone} = useDropZone(dropZoneRef, {
+const { isOverDropZone } = useDropZone(dropZoneRef, {
   onDrop: handleFiles,
-  multiple: false,
+  multiple: false
 })
 
 function onInputChange(event: Event) {
@@ -41,18 +41,18 @@ async function submitFirmware() {
       title: 'Firmware queued for analysis',
       description: `Run ID: ${res.run_id.slice(0, 12)}…`,
       color: 'success',
-      icon: 'i-lucide-check-circle',
+      icon: 'i-lucide-check-circle'
     })
     await router.push(`/runs/${res.run_id}`)
   } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : 'Failed to upload firmware binary.'
+    const message
+      = err instanceof Error ? err.message : 'Failed to upload firmware binary.'
     uploadError.value = message
     toast.add({
       title: 'Upload failed',
       description: message,
       color: 'error',
-      icon: 'i-lucide-alert-circle',
+      icon: 'i-lucide-alert-circle'
     })
   } finally {
     isUploading.value = false
@@ -75,7 +75,10 @@ async function submitFirmware() {
       </div>
 
       <UCard>
-        <form class="space-y-5" @submit.prevent="submitFirmware">
+        <form
+          class="space-y-5"
+          @submit.prevent="submitFirmware"
+        >
           <div
             ref="dropZoneRef"
             role="button"
@@ -98,10 +101,14 @@ async function submitFirmware() {
               aria-hidden="true"
               tabindex="-1"
               @change="onInputChange"
-            />
+            >
 
             <div class="mb-3 rounded-full bg-primary/10 p-3 text-primary">
-              <UIcon name="i-lucide-upload-cloud" class="size-8" aria-hidden="true"/>
+              <UIcon
+                name="i-lucide-upload-cloud"
+                class="size-8"
+                aria-hidden="true"
+              />
             </div>
 
             <template v-if="selectedFile">
@@ -142,7 +149,7 @@ async function submitFirmware() {
             >
               Clear
             </UButton>
-            <div v-else/>
+            <div v-else />
 
             <UButton
               type="submit"
@@ -160,7 +167,10 @@ async function submitFirmware() {
     </div>
 
     <!-- Recent Runs -->
-    <div v-if="recentRuns.length > 0" class="max-w-3xl mx-auto space-y-3">
+    <div
+      v-if="recentRuns.length > 0"
+      class="max-w-3xl mx-auto space-y-3"
+    >
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-semibold uppercase tracking-wider text-muted">
           Recent Analysis Runs
@@ -183,7 +193,11 @@ async function submitFirmware() {
           class="flex items-center justify-between px-4 py-3 transition-colors hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-primary"
         >
           <div class="flex items-center gap-3 min-w-0">
-            <UIcon name="i-lucide-file-code-2" class="size-5 shrink-0 text-primary" aria-hidden="true"/>
+            <UIcon
+              name="i-lucide-file-code-2"
+              class="size-5 shrink-0 text-primary"
+              aria-hidden="true"
+            />
             <div class="truncate">
               <p class="truncate text-sm font-medium text-highlighted">
                 {{ run.filename }}
@@ -198,7 +212,11 @@ async function submitFirmware() {
             <span class="hidden sm:inline text-xs text-muted">
               {{ new Date(run.submitted_at).toLocaleString() }}
             </span>
-            <UIcon name="i-lucide-chevron-right" class="size-4 text-muted" aria-hidden="true"/>
+            <UIcon
+              name="i-lucide-chevron-right"
+              class="size-4 text-muted"
+              aria-hidden="true"
+            />
           </div>
         </NuxtLink>
       </div>

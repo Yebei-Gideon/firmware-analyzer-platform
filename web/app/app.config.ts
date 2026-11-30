@@ -3,17 +3,17 @@ export default defineAppConfig({
   ui: {
     colors: {
       primary: 'green',
-      neutral: 'slate',
+      neutral: 'slate'
     },
     card: {
       slots: {
-        root: 'rounded-xl',
-      },
+        root: 'rounded-xl'
+      }
     },
     badge: {
       defaultVariants: {
-        variant: 'subtle',
-      },
-    },
-  },
+        variant: 'subtle'
+      }
+    }
+  }
 })
