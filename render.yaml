@@ -12,10 +12,7 @@ services:
       - key: NUXT_PUBLIC_API_BASE
         value: /api
       - key: NUXT_API_INTERNAL_URL
-        fromService:
-          type: web
-          name: firmware-analyzer-api
-          property: url
+        value: https://firmware-analyzer-api.onrender.com
 
   - type: web
     name: firmware-analyzer-api
