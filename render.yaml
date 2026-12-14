@@ -43,10 +43,7 @@ services:
       - key: FA_PRESIGN_EXPIRES_SECONDS
         value: "900"
       - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: firmware-analyzer-redis
-          property: connectionString
+        sync: false
       - key: S3_ENDPOINT_URL
         value: https://13cb431e32b90e9327b0dfa4cccd2ba6.r2.cloudflarestorage.com
       - key: S3_PUBLIC_ENDPOINT_URL
@@ -63,9 +60,3 @@ services:
         sync: false
       - key: NVD_API_KEY
         sync: false
-
-  - type: keyvalue
-    name: firmware-analyzer-redis
-    plan: free
-    ipAllowList: [ ]
-    maxmemoryPolicy: noeviction
