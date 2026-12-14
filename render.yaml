@@ -1,0 +1,126 @@
+# render.yaml
+services:
+  # 1. Nuxt 4 Web Frontend (Public)
+  - type: web
+    name: firmware-analyzer-web
+    runtime: docker
+    dockerfilePath: ./docker/Dockerfile.web
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /api/readyz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NUXT_PUBLIC_API_BASE
+        value: /api
+      - key: NUXT_API_INTERNAL_URL
+        fromService:
+          type: web
+          name: firmware-analyzer-api
+          property: hostport
+
+  # 2. FastAPI Control Plane & Artifact Gateway
+  - type: web
+    name: firmware-analyzer-api
+    runtime: docker
+    dockerfilePath: ./docker/Dockerfile
+    dockerContext: .
+    plan: standard
+    healthCheckPath: /healthz
+    envVars:
+      - key: FA_MODE
+        value: api
+      - key: FA_ENV
+        value: production
+      - key: FA_LOG_LEVEL
+        value: INFO
+      - key: FA_LOG_FORMAT
+        value: json
+      - key: FA_API_WORKERS
+        value: "2"
+      - key: FA_WORKDIR
+        value: /work
+      - key: FA_RUNS_DIR
+        value: /work/runs
+      - key: FA_QUEUE_NAME
+        value: firmware-analyzer-prod
+      - key: FA_JOB_TIMEOUT_SECONDS
+        value: "900"
+      - key: FA_PRESIGN_EXPIRES_SECONDS
+        value: "900"
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: firmware-analyzer-redis
+          property: connectionString
+      - key: S3_ENDPOINT_URL
+        value: https://13cb431e32b90e9327b0dfa4cccd2ba6.r2.cloudflarestorage.com
+      - key: S3_PUBLIC_ENDPOINT_URL
+        value: https://13cb431e32b90e9327b0dfa4cccd2ba6.r2.cloudflarestorage.com
+      - key: S3_REGION
+        value: auto
+      - key: S3_BUCKET
+        value: firmware-analyzer-platform
+      - key: S3_FORCE_PATH_STYLE
+        value: "true"
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: NVD_API_KEY
+        sync: false
+
+  # 3. RQ Background Worker (Extraction, ELF, SBOM/OSV, YARA, QEMU)
+  - type: worker
+    name: firmware-analyzer-worker
+    runtime: docker
+    dockerfilePath: ./docker/Dockerfile
+    dockerContext: .
+    plan: standard # Upgrade to 'pro' if analyzing >100 MB SquashFS/UBI images
+    envVars:
+      - key: FA_MODE
+        value: worker
+      - key: FA_ENV
+        value: production
+      - key: FA_LOG_LEVEL
+        value: INFO
+      - key: FA_LOG_FORMAT
+        value: json
+      - key: FA_WORKDIR
+        value: /work
+      - key: FA_RUNS_DIR
+        value: /work/runs
+      - key: FA_QUEUE_NAME
+        value: firmware-analyzer-prod
+      - key: FA_JOB_TIMEOUT_SECONDS
+        value: "900"
+      - key: FA_PRESIGN_EXPIRES_SECONDS
+        value: "900"
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: firmware-analyzer-redis
+          property: connectionString
+      - key: S3_ENDPOINT_URL
+        value: https://13cb431e32b90e9327b0dfa4cccd2ba6.r2.cloudflarestorage.com
+      - key: S3_PUBLIC_ENDPOINT_URL
+        value: https://13cb431e32b90e9327b0dfa4cccd2ba6.r2.cloudflarestorage.com
+      - key: S3_REGION
+        value: auto
+      - key: S3_BUCKET
+        value: firmware-analyzer-platform
+      - key: S3_FORCE_PATH_STYLE
+        value: "true"
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: NVD_API_KEY
+        sync: false
+
+  # 4. Managed Redis / Key Value for RQ Queue
+  - type: keyvalue
+    name: firmware-analyzer-redis
+    plan: starter
+    ipAllowList: [ ]
+    maxmemoryPolicy: noeviction

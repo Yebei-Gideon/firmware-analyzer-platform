@@ -46,7 +46,9 @@ def _resolve_display_filename(run_dir: Path, meta: dict[str, Any]) -> str:
     result_file = run_dir / "artifacts" / "result.json"
     if result_file.is_file():
         try:
-            res_data = json.loads(result_file.read_text(encoding="utf-8", errors="replace"))
+            res_data = json.loads(
+                result_file.read_text(encoding="utf-8", errors="replace"),
+            )
             res_name = ((res_data.get("input") or {}).get("filename") or "").strip()
             if res_name and res_name != "firmware.bin":
                 return res_name
@@ -60,6 +62,27 @@ def _resolve_display_filename(run_dir: Path, meta: dict[str, Any]) -> str:
                 return f.name
 
     return stored_name or "firmware.bin"
+
+
+def _load_run_meta(settings: Any, run_id: str) -> dict[str, Any] | None:
+    run_dir = Path(settings.fa_runs_dir) / run_id
+    meta_file = run_dir / "run.json"
+    if meta_file.is_file():
+        try:
+            data = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+            data["filename"] = _resolve_display_filename(run_dir, data)
+            return data
+        except Exception:
+            pass
+
+    try:
+        s3_data = S3ArtifactStore(settings).get_json(f"runs/{run_id}/run.json")
+        if s3_data:
+            s3_data["filename"] = _resolve_display_filename(run_dir, s3_data)
+            return s3_data
+    except Exception:
+        pass
+    return None
 
 
 def _stop_rq_job_for_run(settings: Any, run_id: str, meta: dict[str, Any]) -> bool:
@@ -90,10 +113,15 @@ def readyz() -> dict[str, str]:
     settings = get_settings()
     try:
         Redis.from_url(settings.redis_url).ping()
-        S3ArtifactStore(settings).healthcheck()
+        store = S3ArtifactStore(settings)
+        store.ensure_bucket()
+        store.healthcheck()
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Dependency not ready: {exc}") from exc
-    return {"status": "ready", "storage": "rustfs", "queue": "redis"}
+        raise HTTPException(
+            status_code=503,
+            detail=f"Dependency not ready: {exc}",
+        ) from exc
+    return {"status": "ready", "storage": "s3", "queue": "redis"}
 
 
 @app.get("/v1/system")
@@ -106,7 +134,9 @@ def system_overview() -> dict[str, Any]:
     failed = FailedJobRegistry(queue=q)
 
     runs_root = Path(settings.fa_runs_dir)
-    total_runs = len([d for d in runs_root.iterdir() if d.is_dir()]) if runs_root.exists() else 0
+    total_runs = (
+        len([d for d in runs_root.iterdir() if d.is_dir()]) if runs_root.exists() else 0
+    )
     work_bytes = directory_size_bytes(runs_root) if runs_root.exists() else 0
 
     return {
@@ -130,7 +160,11 @@ def get_defaults_config() -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="defaults.yml not found")
     raw_yaml = DEFAULTS_CONFIG_PATH.read_text(encoding="utf-8")
     parsed = AnalysisConfig.from_yaml(DEFAULTS_CONFIG_PATH).model_dump(mode="json")
-    return {"path": str(DEFAULTS_CONFIG_PATH), "yaml_content": raw_yaml, "parsed": parsed}
+    return {
+        "path": str(DEFAULTS_CONFIG_PATH),
+        "yaml_content": raw_yaml,
+        "parsed": parsed,
+    }
 
 
 @app.put("/v1/config")
@@ -142,7 +176,10 @@ def update_defaults_config(payload: ConfigUpdatePayload) -> dict[str, Any]:
             raise ValueError("Configuration root must be a YAML mapping.")
         validated = AnalysisConfig.model_validate(raw_dict)
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=f"Invalid configuration YAML: {exc}") from exc
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid configuration YAML: {exc}",
+        ) from exc
 
     DEFAULTS_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     DEFAULTS_CONFIG_PATH.write_text(payload.yaml_content, encoding="utf-8")
@@ -157,26 +194,47 @@ def update_defaults_config(payload: ConfigUpdatePayload) -> dict[str, Any]:
 def list_analyses(limit: int = 50) -> list[dict[str, Any]]:
     settings = get_settings()
     runs_root = Path(settings.fa_runs_dir)
-    if not runs_root.exists():
-        return []
+    by_id: dict[str, dict[str, Any]] = {}
 
-    records: list[dict[str, Any]] = []
-    for run_dir in sorted(runs_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if not run_dir.is_dir():
-            continue
-        meta_file = run_dir / "run.json"
-        if not meta_file.is_file():
-            continue
-        try:
-            data = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
-            data["filename"] = _resolve_display_filename(run_dir, data)
-            data["disk_bytes"] = directory_size_bytes(run_dir)
-            records.append(data)
-            if len(records) >= limit:
-                break
-        except Exception:
-            continue
-    return records
+    if runs_root.exists():
+        for run_dir in sorted(
+                runs_root.iterdir(),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+        ):
+            if not run_dir.is_dir():
+                continue
+            meta_file = run_dir / "run.json"
+            if not meta_file.is_file():
+                continue
+            try:
+                data = json.loads(
+                    meta_file.read_text(encoding="utf-8", errors="replace"),
+                )
+                data["filename"] = _resolve_display_filename(run_dir, data)
+                data["disk_bytes"] = directory_size_bytes(run_dir)
+                by_id[run_dir.name] = data
+            except Exception:
+                continue
+
+    # Merge any runs persisted in S3 (handles multi-container Render deployments)
+    try:
+        store = S3ArtifactStore(settings)
+        for run_id in store.list_run_ids(limit=limit):
+            s3_meta = store.get_json(f"runs/{run_id}/run.json")
+            if not s3_meta:
+                continue
+            if run_id in by_id:
+                if s3_meta.get("status") in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+                    by_id[run_id]["status"] = s3_meta["status"]
+                    by_id[run_id]["progress_pct"] = s3_meta.get("progress_pct", 100)
+            else:
+                s3_meta.setdefault("disk_bytes", 0)
+                by_id[run_id] = s3_meta
+    except Exception:
+        pass
+
+    return list(by_id.values())[:limit]
 
 
 @app.post("/v1/analyses", status_code=202)
@@ -191,20 +249,26 @@ async def create_analysis(firmware: UploadFile = File(...)) -> dict[str, str]:
     dest.write_bytes(await firmware.read())
 
     job_id = f"fa-run-{run_id}"
-    (run_dir / "run.json").write_text(
-        json.dumps(
-            {
-                "run_id": run_id,
-                "job_id": job_id,
-                "filename": original_name,
-                "status": "QUEUED",
-                "progress_pct": 0,
-                "events": [],
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
+    meta_payload = {
+        "run_id": run_id,
+        "job_id": job_id,
+        "filename": original_name,
+        "status": "QUEUED",
+        "progress_pct": 0,
+        "events": [],
+    }
+    meta_file = run_dir / "run.json"
+    meta_file.write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
+
+    # Upload input binary & run.json to S3 so remote worker containers can pull them
+    store = S3ArtifactStore(settings)
+    store.ensure_bucket()
+    store.upload_file(
+        dest,
+        f"runs/{run_id}/inputs/firmware.bin",
+        "application/octet-stream",
     )
+    store.upload_file(meta_file, f"runs/{run_id}/run.json", "application/json")
 
     timeout = getattr(settings, "fa_job_timeout_seconds", 900)
     q = Queue(settings.fa_queue_name, connection=Redis.from_url(settings.redis_url))
@@ -226,11 +290,10 @@ def cancel_analysis(run_id: str) -> dict[str, Any]:
     except PathTraversalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    meta_file = run_dir / "run.json"
-    if not meta_file.is_file():
+    data = _load_run_meta(settings, run_id)
+    if not data:
         raise HTTPException(status_code=404, detail="Run not found")
 
-    data = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
     current_status = data.get("status", "UNKNOWN")
     if current_status in {"SUCCEEDED", "FAILED", "CANCELLED"}:
         return {"run_id": run_id, "status": current_status, "stopped": False}
@@ -240,43 +303,44 @@ def cancel_analysis(run_id: str) -> dict[str, Any]:
     data["status"] = "CANCELLED"
     data["error"] = "Analysis stopped by user."
     events = data.setdefault("events", [])
-    events.append(
-        {
-            "step": "pipeline",
-            "status": "CANCELLED",
-            "progress_pct": data.get("progress_pct", 0),
-            "message": "Analysis stopped by user.",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-    )
-    meta_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    events.append({
+        "step": "pipeline",
+        "status": "CANCELLED",
+        "progress_pct": data.get("progress_pct", 0),
+        "message": "Analysis stopped by user.",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "run.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    try:
+        S3ArtifactStore(settings).put_json(f"runs/{run_id}/run.json", data)
+    except Exception:
+        pass
 
     return {"run_id": run_id, "status": "CANCELLED", "stopped": True}
 
 
 @app.delete("/v1/analyses/{run_id}")
 def delete_analysis(run_id: str) -> dict[str, Any]:
-    """Stop the run if active, delete its local workspace directory, and purge its S3 objects."""
+    """Stop the run if active, delete its local workspace directory, and purge its S3
+    objects."""
     settings = get_settings()
     try:
         run_dir = safe_join(Path(settings.fa_runs_dir), run_id)
     except PathTraversalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    if not run_dir.exists():
+    meta = _load_run_meta(settings, run_id)
+    if not run_dir.exists() and not meta:
         raise HTTPException(status_code=404, detail="Run not found")
 
-    meta_file = run_dir / "run.json"
-    if meta_file.is_file():
-        try:
-            meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
-            if meta.get("status") in {"QUEUED", "RUNNING"}:
-                _stop_rq_job_for_run(settings, run_id, meta)
-        except Exception:
-            pass
+    if meta and meta.get("status") in {"QUEUED", "RUNNING"}:
+        _stop_rq_job_for_run(settings, run_id, meta)
 
-    freed_bytes = directory_size_bytes(run_dir)
-    shutil.rmtree(run_dir, ignore_errors=True)
+    freed_bytes = directory_size_bytes(run_dir) if run_dir.exists() else 0
+    if run_dir.exists():
+        shutil.rmtree(run_dir, ignore_errors=True)
 
     s3_deleted = 0
     try:
@@ -297,38 +361,35 @@ def purge_finished_analyses() -> dict[str, Any]:
     """Delete all non-running runs from disk and S3 to reclaim workspace storage."""
     settings = get_settings()
     runs_root = Path(settings.fa_runs_dir)
-    if not runs_root.exists():
-        return {"deleted_runs": 0, "freed_bytes": 0, "s3_objects_deleted": 0}
-
     store = S3ArtifactStore(settings)
+
+    candidate_ids: set[str] = set()
+    if runs_root.exists():
+        candidate_ids.update(d.name for d in runs_root.iterdir() if d.is_dir())
+    try:
+        candidate_ids.update(store.list_run_ids(limit=200))
+    except Exception:
+        pass
+
     deleted_runs = 0
     freed_bytes = 0
     s3_deleted = 0
 
-    for run_dir in list(runs_root.iterdir()):
-        if not run_dir.is_dir():
-            continue
-        meta_file = run_dir / "run.json"
-        status = "UNKNOWN"
-        if meta_file.is_file():
-            try:
-                meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
-                status = meta.get("status", "UNKNOWN")
-            except Exception:
-                pass
-
-        if status in {"QUEUED", "RUNNING"}:
+    for run_id in candidate_ids:
+        meta = _load_run_meta(settings, run_id) or {}
+        if meta.get("status") in {"QUEUED", "RUNNING"}:
             continue
 
-        run_id = run_dir.name
-        freed_bytes += directory_size_bytes(run_dir)
-        shutil.rmtree(run_dir, ignore_errors=True)
-        deleted_runs += 1
+        run_dir = runs_root / run_id
+        if run_dir.exists():
+            freed_bytes += directory_size_bytes(run_dir)
+            shutil.rmtree(run_dir, ignore_errors=True)
 
         try:
             s3_deleted += store.delete_prefix(f"runs/{run_id}/")
         except Exception:
             pass
+        deleted_runs += 1
 
     return {
         "deleted_runs": deleted_runs,
@@ -340,24 +401,22 @@ def purge_finished_analyses() -> dict[str, Any]:
 @app.get("/v1/analyses/{run_id}")
 def get_status(run_id: str) -> dict[str, Any]:
     settings = get_settings()
-    run_dir = Path(settings.fa_runs_dir) / run_id
-    meta_file = run_dir / "run.json"
-    if not meta_file.exists():
+    data = _load_run_meta(settings, run_id)
+    if not data:
         raise HTTPException(status_code=404, detail="Run not found")
-    data = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
-    data["filename"] = _resolve_display_filename(run_dir, data)
     data.setdefault("progress_pct", 0)
     data.setdefault("events", [])
     return data
 
 
 @app.get("/v1/analyses/{run_id}/logs")
-def get_run_logs(run_id: str, tail: int = Query(default=500, ge=1, le=5000)) -> dict[str, Any]:
-    """Fetch live or completed worker log lines from logs/run.log."""
+def get_run_logs(run_id: str, tail: int = Query(default=500, ge=1, le=5000)) -> dict[
+    str,
+    Any,
+]:
+    """Fetch live or completed worker log lines from logs/run.log or S3."""
     settings = get_settings()
     run_dir = Path(settings.fa_runs_dir) / run_id
-    if not run_dir.exists():
-        raise HTTPException(status_code=404, detail="Run not found")
 
     log_candidates = [
         run_dir / "logs" / "run.log",
@@ -368,6 +427,14 @@ def get_run_logs(run_id: str, tail: int = Query(default=500, ge=1, le=5000)) -> 
             lines = candidate.read_text(encoding="utf-8", errors="replace").splitlines()
             return {"run_id": run_id, "line_count": len(lines), "lines": lines[-tail:]}
 
+    s3_log = S3ArtifactStore(settings).get_text(f"runs/{run_id}/logs/run.log")
+    if s3_log is not None:
+        lines = s3_log.splitlines()
+        return {"run_id": run_id, "line_count": len(lines), "lines": lines[-tail:]}
+
+    if not run_dir.exists() and not _load_run_meta(settings, run_id):
+        raise HTTPException(status_code=404, detail="Run not found")
+
     return {"run_id": run_id, "line_count": 0, "lines": []}
 
 
@@ -376,39 +443,41 @@ async def stream_run_telemetry(run_id: str) -> StreamingResponse:
     """Server-Sent Events (SSE) stream of live run.json status + new run.log lines."""
     settings = get_settings()
     run_dir = Path(settings.fa_runs_dir) / run_id
-    if not run_dir.exists():
+    if not run_dir.exists() and not _load_run_meta(settings, run_id):
         raise HTTPException(status_code=404, detail="Run not found")
 
     async def event_generator():
         last_offset = 0
         last_status_blob = ""
         while True:
-            meta_file = run_dir / "run.json"
-            status_data: dict[str, Any] = {}
-            if meta_file.is_file():
-                raw_meta = meta_file.read_text(encoding="utf-8", errors="replace")
-                if raw_meta != last_status_blob:
-                    last_status_blob = raw_meta
-                    status_data = json.loads(raw_meta)
-                    status_data.setdefault("progress_pct", 0)
-                    status_data.setdefault("events", [])
-                    yield f"event: status\ndata: {json.dumps(status_data)}\n\n"
-                else:
-                    status_data = json.loads(raw_meta)
+            status_data = _load_run_meta(settings, run_id) or {}
+            if status_data:
+                status_data.setdefault("progress_pct", 0)
+                status_data.setdefault("events", [])
+                blob = json.dumps(status_data)
+                if blob != last_status_blob:
+                    last_status_blob = blob
+                    yield f"event: status\ndata: {blob}\n\n"
 
             log_file = run_dir / "logs" / "run.log"
-            if log_file.is_file():
-                content = log_file.read_text(encoding="utf-8", errors="replace")
-                if len(content) > last_offset:
-                    new_chunk = content[last_offset:]
-                    last_offset = len(content)
-                    yield f"event: log\ndata: {json.dumps({'chunk': new_chunk})}\n\n"
+            content = (
+                log_file.read_text(encoding="utf-8", errors="replace")
+                if log_file.is_file()
+                else (S3ArtifactStore(settings).get_text(
+                    f"runs/{run_id}/logs/run.log",
+                ) or "")
+            )
+            if len(content) > last_offset:
+                new_chunk = content[last_offset:]
+                last_offset = len(content)
+                yield f"event: log\ndata: {json.dumps({'chunk': new_chunk})}\n\n"
 
             if status_data.get("status") in {"SUCCEEDED", "FAILED", "CANCELLED"}:
-                yield f"event: done\ndata: {json.dumps({'status': status_data.get('status')})}\n\n"
+                yield (f"event: done\ndata: "
+                       f"{json.dumps({'status': status_data.get('status')})}\n\n")
                 break
 
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(0.8)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
@@ -418,12 +487,21 @@ def get_result(run_id: str) -> dict[str, Any]:
     settings = get_settings()
     run_dir = Path(settings.fa_runs_dir) / run_id
     result_file = run_dir / "artifacts" / "result.json"
-    if not result_file.exists():
-        raise HTTPException(status_code=202, detail="Analysis still in progress or failed")
-    res_data = json.loads(result_file.read_text(encoding="utf-8", errors="replace"))
-    meta_file = run_dir / "run.json"
-    if meta_file.is_file() and isinstance(res_data.get("input"), dict):
-        meta = json.loads(meta_file.read_text(encoding="utf-8", errors="replace"))
+
+    res_data: dict[str, Any] | None = None
+    if result_file.is_file():
+        res_data = json.loads(result_file.read_text(encoding="utf-8", errors="replace"))
+    else:
+        res_data = S3ArtifactStore(settings).get_json(f"runs/{run_id}/result.json")
+
+    if not res_data:
+        raise HTTPException(
+            status_code=202,
+            detail="Analysis still in progress or failed",
+        )
+
+    meta = _load_run_meta(settings, run_id)
+    if meta and isinstance(res_data.get("input"), dict):
         res_data["input"]["filename"] = _resolve_display_filename(run_dir, meta)
     return res_data
 
@@ -432,9 +510,13 @@ def get_result(run_id: str) -> dict[str, Any]:
 def get_manifest(run_id: str) -> dict[str, Any]:
     settings = get_settings()
     manifest_file = Path(settings.fa_runs_dir) / run_id / "artifacts" / "manifest.json"
-    if not manifest_file.exists():
-        raise HTTPException(status_code=404, detail="Manifest not found")
-    return json.loads(manifest_file.read_text())
+    if manifest_file.is_file():
+        return json.loads(manifest_file.read_text(encoding="utf-8", errors="replace"))
+
+    s3_manifest = S3ArtifactStore(settings).get_json(f"runs/{run_id}/manifest.json")
+    if s3_manifest:
+        return s3_manifest
+    raise HTTPException(status_code=404, detail="Manifest not found")
 
 
 @app.get("/v1/analyses/{run_id}/artifacts/{artifact_name:path}")
@@ -452,7 +534,9 @@ def download_artifact(run_id: str, artifact_name: str):
             media_type = (
                 "text/plain; charset=utf-8"
                 if candidate.suffix == ".log"
-                else (mimetypes.guess_type(candidate.name)[0] or "application/octet-stream")
+                else (mimetypes.guess_type(candidate.name)[
+                          0
+                      ] or "application/octet-stream")
             )
             return FileResponse(
                 path=candidate,
@@ -465,13 +549,18 @@ def download_artifact(run_id: str, artifact_name: str):
     try:
         obj = store.client.get_object(Bucket=settings.s3_bucket, Key=s3_key)
     except Exception as exc:
-        raise HTTPException(status_code=404, detail=f"Artifact '{artifact_name}' not found") from exc
+        raise HTTPException(
+            status_code=404,
+            detail=f"Artifact '{artifact_name}' not found",
+        ) from exc
 
     filename = Path(artifact_name).name
     media_type = (
         "text/plain; charset=utf-8"
         if filename.endswith(".log")
-        else (obj.get("ContentType") or mimetypes.guess_type(filename)[0] or "application/octet-stream")
+        else (obj.get("ContentType") or mimetypes.guess_type(filename)[
+            0
+        ] or "application/octet-stream")
     )
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
     if obj.get("ContentLength") is not None:
@@ -501,11 +590,12 @@ def download_extracted_file(run_id: str, file_path: str) -> FileResponse:
 
 @app.get("/v1/analyses/{run_id}/extracted-preview/{file_path:path}")
 def preview_extracted_file(
-        run_id: str,
-        file_path: str,
-        max_bytes: int = Query(default=32768, ge=256, le=262144),
+    run_id: str,
+    file_path: str,
+    max_bytes: int = Query(default=32768, ge=256, le=262144),
 ) -> dict[str, Any]:
-    """Return a safe UTF-8 text preview or formatted hex dump + printable strings for any extracted file."""
+    """Return a safe UTF-8 text preview or formatted hex dump + printable strings for
+    any extracted file."""
     settings = get_settings()
     extracted_root = Path(settings.fa_runs_dir) / run_id / "extracted"
     try:
@@ -561,6 +651,7 @@ def download_extracted_archive(run_id: str) -> StreamingResponse:
     buf.seek(0)
 
     headers = {
-        "Content-Disposition": f'attachment; filename="firmware-{run_id[:12]}-extracted.tar.gz"'
+        "Content-Disposition": f'attachment; filename="firmware-'
+                               f'{run_id[:12]}-extracted.tar.gz"',
     }
     return StreamingResponse(buf, media_type="application/gzip", headers=headers)

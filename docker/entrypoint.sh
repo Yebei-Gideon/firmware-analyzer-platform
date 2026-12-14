@@ -11,7 +11,7 @@ mkdir -p "${RUNS_DIR}"
 case "${MODE}" in
 api)
   HOST="${FA_API_HOST:-0.0.0.0}"
-  PORT="${FA_API_PORT:-8080}"
+  PORT="${PORT:-${FA_API_PORT:-8080}}"
   WORKERS="${FA_API_WORKERS:-2}"
 
   if [ "${FA_ENV:-production}" = "development" ]; then
