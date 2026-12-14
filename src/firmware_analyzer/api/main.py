@@ -3,6 +3,7 @@ import asyncio
 import io
 import json
 import mimetypes
+import os
 import shutil
 import tarfile
 import uuid
@@ -12,6 +13,7 @@ from typing import Any
 
 import yaml
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from redis import Redis
@@ -29,6 +31,20 @@ from firmware_analyzer.domain.config import AnalysisConfig
 from firmware_analyzer.version import __version__
 
 app = FastAPI(title="Firmware Analyzer Platform", version=__version__)
+
+cors_origins = [
+    origin.strip()
+    for origin in os.getenv("FA_CORS_ORIGINS", "*").split(",")
+    if origin.strip()
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 DEFAULTS_CONFIG_PATH = Path("/app/configs/defaults.yml")
 
@@ -217,7 +233,6 @@ def list_analyses(limit: int = 50) -> list[dict[str, Any]]:
             except Exception:
                 continue
 
-    # Merge any runs persisted in S3 (handles multi-container Render deployments)
     try:
         store = S3ArtifactStore(settings)
         for run_id in store.list_run_ids(limit=limit):
@@ -260,7 +275,6 @@ async def create_analysis(firmware: UploadFile = File(...)) -> dict[str, str]:
     meta_file = run_dir / "run.json"
     meta_file.write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
 
-    # Upload input binary & run.json to S3 so remote worker containers can pull them
     store = S3ArtifactStore(settings)
     store.ensure_bucket()
     store.upload_file(
@@ -620,7 +634,6 @@ def preview_extracted_file(
             "content": sample.decode("utf-8", errors="replace"),
         }
 
-    # Format clean 16-byte canonical hex + ASCII dump for binary files
     hex_lines: list[str] = []
     for offset in range(0, min(len(sample), 8192), 16):
         chunk = sample[offset: offset + 16]
