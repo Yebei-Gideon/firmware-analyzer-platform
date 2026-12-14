@@ -31,6 +31,21 @@ api)
   fi
   ;;
 
+all)
+  HOST="${FA_API_HOST:-0.0.0.0}"
+  PORT="${PORT:-${FA_API_PORT:-8080}}"
+  QUEUE="${FA_QUEUE_NAME:-firmware-analyzer}"
+  echo "[entrypoint] Starting embedded RQ Worker on queue '${QUEUE}' + FastAPI on ${HOST}:${PORT}"
+  python -m firmware_analyzer.api.worker &
+  WORKER_PID=$!
+  trap 'kill -TERM "$WORKER_PID" 2>/dev/null || true' EXIT INT TERM
+  exec uvicorn firmware_analyzer.api.main:app \
+    --host "${HOST}" \
+    --port "${PORT}" \
+    --workers 1 \
+    --proxy-headers
+  ;;
+
 worker)
   QUEUE="${FA_QUEUE_NAME:-firmware-analyzer}"
   if [ "${FA_ENV:-production}" = "development" ]; then
@@ -51,7 +66,7 @@ shell)
   ;;
 
 *)
-  echo "[entrypoint] ERROR: Unknown FA_MODE='${MODE}'. Expected: api | worker | cli | shell" >&2
+  echo "[entrypoint] ERROR: Unknown FA_MODE='${MODE}'. Expected: api | all | worker | cli | shell" >&2
   exit 1
   ;;
 esac
