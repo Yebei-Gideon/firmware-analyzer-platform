@@ -1,6 +1,3 @@
-// web/nuxt.config.ts
-const apiInternalUrl = (process.env.NUXT_API_INTERNAL_URL || 'http://localhost:8080').replace(/\/$/, '')
-
 export default defineNuxtConfig({
   modules: [
     '@nuxt/eslint',
@@ -38,18 +35,9 @@ export default defineNuxtConfig({
   },
 
   runtimeConfig: {
-    apiInternalUrl,
+    apiInternalUrl: process.env.NUXT_API_INTERNAL_URL || 'http://localhost:8080',
     public: {
       apiBase: '/api'
-    }
-  },
-
-  routeRules: {
-    '/api/v1/**': {
-      proxy: `${apiInternalUrl}/v1/**`
-    },
-    '/api/readyz': {
-      proxy: `${apiInternalUrl}/readyz`
     }
   },
 

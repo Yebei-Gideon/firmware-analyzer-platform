@@ -36,8 +36,10 @@ services:
         value: /work
       - key: FA_RUNS_DIR
         value: /work/runs
+      - key: FA_MAX_UPLOAD_MB
+        value: "512"
       - key: FA_QUEUE_NAME
-        value: firmware-analyzer-prod
+        value: firmware-analyzer-platform
       - key: FA_JOB_TIMEOUT_SECONDS
         value: "900"
       - key: FA_PRESIGN_EXPIRES_SECONDS
